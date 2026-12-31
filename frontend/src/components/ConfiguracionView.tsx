@@ -321,8 +321,8 @@ export const ConfiguracionView: React.FC<ConfiguracionViewProps> = ({
               {sessionInfo.sofascore_logged_in === true && (
                 <>
                   <span className="text-slate-500">·</span>
-                  <span className="text-emerald-300">
-                    SofaScore: {sessionInfo.sofascore_user || 'Conectado'}
+                  <span className="text-emerald-300 font-semibold">
+                    SofaScore: {sessionInfo.sofascore_pro_verified ? 'sesión PRO activa' : (sessionInfo.sofascore_user || 'sesión activa')}
                   </span>
                 </>
               )}

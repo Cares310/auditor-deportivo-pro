@@ -455,11 +455,12 @@ class IsolatedCDPBrowser:
         return await self.run_tab_script(url, js_expr, wait_s=wait_s, timeout_s=25.0, navigate=True)
 
     async def check_sessions(self, triunfobet_url: str = "https://triunfobet.com/altenar#/sport/66") -> Dict[str, Any]:
-        """Inspecciona estado del perfil persistente y sesiones activas en la instancia CDP."""
+        """Inspecciona perfil persistente y verifica sesión SofaScore PRO directo en el DOM (evita HTTP 404)."""
         alive = await self._is_cdp_alive()
         has_data = self.profile_has_session()
         active_tabs: List[str] = []
         sofascore_logged_in: Optional[bool] = None
+        sofascore_pro_verified: bool = False
         sofascore_user: Optional[str] = None
         if alive:
             try:
@@ -475,34 +476,54 @@ class IsolatedCDPBrowser:
                                 "Runtime.evaluate",
                                 {
                                     "expression": """
-                                    (async () => {
-                                      try {
-                                        const r = await fetch('https://www.sofascore.com/api/v1/user', { credentials: 'include' });
-                                        if (r.status === 200) {
-                                          const d = await r.json();
-                                          return { logged: true, user: (d.user && (d.user.name || d.user.email)) || 'Usuario SofaScore' };
-                                        }
-                                        return { logged: false, status: r.status };
-                                      } catch (e) {
-                                        return { logged: null, error: String(e) };
-                                      }
+                                    (() => {
+                                      const hdr = document.querySelector('header');
+                                      const signInBtn = hdr ? Array.from(hdr.querySelectorAll('button, a')).find(e =>
+                                        /^(sign in|iniciar sesi[oó]n|log in)$/i.test((e.innerText || e.getAttribute('aria-label') || '').trim())
+                                      ) : null;
+                                      const avatarImg = hdr ? Array.from(hdr.querySelectorAll('img')).find(i => {
+                                        const alt = String(i.alt || '').toLowerCase();
+                                        const src = String(i.src || '').toLowerCase();
+                                        return alt.includes('user image') || alt.includes('avatar') || src.includes('avatar.sofascore.com');
+                                      }) : null;
+                                      const bodyLow = (document.body ? document.body.innerText : '').toLowerCase();
+                                      const proSignal = (
+                                        bodyLow.includes('sofascore pro') ||
+                                        bodyLow.includes('ai match forecast') ||
+                                        bodyLow.includes('full-time win probability') ||
+                                        bodyLow.includes('previsión del partido de la ia') ||
+                                        bodyLow.includes('prevision del partido de la ia') ||
+                                        bodyLow.includes('ai insights')
+                                      );
+                                      const logged = Boolean(avatarImg) || (proSignal && !signInBtn);
+                                      return {
+                                        logged,
+                                        hasAvatar: Boolean(avatarImg),
+                                        hasSignIn: Boolean(signInBtn),
+                                        proSignal,
+                                      };
                                     })()
                                     """,
-                                    "awaitPromise": True,
                                     "returnByValue": True,
                                 },
                                 timeout_s=10.0,
                             )
                             val = (eval_res.get("result") or {}).get("value")
                             if isinstance(val, dict):
-                                sofascore_logged_in = val.get("logged")
-                                sofascore_user = val.get("user")
+                                if val.get("logged"):
+                                    sofascore_logged_in = True
+                                    sofascore_pro_verified = bool(val.get("proSignal") or (val.get("hasAvatar") and has_data))
+                                    sofascore_user = "Sesión PRO activa" if sofascore_pro_verified else "Sesión activa"
+                                elif val.get("hasSignIn"):
+                                    sofascore_logged_in = False
+                                    sofascore_user = None
             except Exception:
                 pass
         return {
             "cdp_alive": alive,
             "profile_has_data": has_data,
             "sofascore_logged_in": sofascore_logged_in,
+            "sofascore_pro_verified": sofascore_pro_verified,
             "sofascore_user": sofascore_user,
             "triunfobet_url": triunfobet_url,
             "active_tabs": active_tabs,

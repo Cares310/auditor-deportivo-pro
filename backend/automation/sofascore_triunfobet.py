@@ -41,6 +41,18 @@ SOFA_LEAGUE_MAP: Dict[str, Dict[str, str]] = {
     "bundesliga": {"tag": "GER-BL", "name": "Bundesliga"},
 }
 
+CATEGORY_BY_LEAGUE_TAG: Dict[str, int] = {
+    "ENG-PL": 1,
+    "ENG-CH": 1,
+    "ENG-FA": 1,
+    "FRA-L1": 7,
+    "ITA-SA": 31,
+    "ESP-L1": 32,
+    "POR-L1": 44,
+    "MEX-LMX": 12,
+    "GER-BL": 30,
+}
+
 
 def _frac_to_dec(val: Any) -> Optional[float]:
     """Convierte cuota fraccional SofaScore ('5/4') o decimal a decimal."""
@@ -87,6 +99,10 @@ def _parse_ai_text(text: str) -> Dict[str, Any]:
         "analisis con ia",
         "probabilidad de victoria",
         "ai match preview",
+        "ai match forecast",
+        "ai insights",
+        "full-time win probability",
+        "sofascore pro",
         "win probability",
         "ambos equipos marcarán",
         "both teams to score",
@@ -94,10 +110,10 @@ def _parse_ai_text(text: str) -> Dict[str, Any]:
     if any(m in low for m in ai_markers):
         out["found_ai"] = True
 
-    # 1) Probabilidad 1X2: buscar ventana tras "probabilidad de victoria" / "win probability"
+    # 1) Probabilidad 1X2: buscar ventana tras encabezado ES/EN
     pct_section = text
     m_sec = re.search(
-        r"(?:probabilidad de victoria|win probability|sofascore\s*ai)(.{0,320})",
+        r"(?:probabilidad de victoria|full-?time win probability|win probability|sofascore\s*ai|ai match forecast)(.{0,320})",
         text,
         flags=re.IGNORECASE | re.DOTALL,
     )
@@ -169,9 +185,9 @@ def _parse_ai_text(text: str) -> Dict[str, Any]:
         except ValueError:
             pass
 
-    # 5) Resumen IA
+    # 5) Resumen IA (ES/EN)
     m_res = re.search(
-        r"(?:previsi[óo]n del partido de la ia|ai match preview)\s*(?:generado[^\n]*)?\n+(.{40,650})",
+        r"(?:previsi[óo]n del partido de la ia|ai match forecast|ai match preview)\s*(?:generado[^\n]*|generated[^\n]*)?\n+(.{40,650})",
         text,
         flags=re.IGNORECASE | re.DOTALL,
     )
@@ -189,28 +205,56 @@ def _parse_ai_text(text: str) -> Dict[str, Any]:
 async def fetch_sofascore_calendar_cdp(
     date_str: str, active_leagues: Optional[List[str]] = None
 ) -> Dict[str, Any]:
-    """Consulta la cartelera oficial dentro del navegador aislado autenticado en SofaScore."""
+    """Consulta la cartelera oficial por categoría (/api/v1/category/{id}/scheduled-events/{date}, HTTP 200)."""
     allowed_tags = set(active_leagues or [])
+    if allowed_tags:
+        cat_ids = sorted({CATEGORY_BY_LEAGUE_TAG[t] for t in allowed_tags if t in CATEGORY_BY_LEAGUE_TAG})
+    else:
+        cat_ids = sorted(set(CATEGORY_BY_LEAGUE_TAG.values()))
+    if not cat_ids:
+        cat_ids = [1, 7, 12, 30, 31, 32, 44]
+
+    cat_json = json.dumps(cat_ids)
     js = f"""
     (async () => {{
-      const resp = await fetch('https://www.sofascore.com/api/v1/sport/football/scheduled-events/{date_str}', {{ credentials: 'include' }});
-      if (!resp.ok) return {{ error: 'HTTP ' + resp.status }};
-      const data = await resp.json();
-      return (data.events || []).map(ev => ({{
-        id: ev.id,
-        slug: ev.slug || '',
-        customId: ev.customId || '',
-        startTimestamp: ev.startTimestamp,
-        status: ev.status ? ev.status.type : 'notstarted',
-        tournament: ev.tournament ? ev.tournament.name : '',
-        country: (ev.tournament && ev.tournament.category) ? ev.tournament.category.name : '',
-        home: ev.homeTeam ? ev.homeTeam.name : '',
-        homeId: ev.homeTeam ? ev.homeTeam.id : null,
-        away: ev.awayTeam ? ev.awayTeam.name : '',
-        awayId: ev.awayTeam ? ev.awayTeam.id : null,
-        homeScore: ev.homeScore && ev.homeScore.current != null ? ev.homeScore.current : null,
-        awayScore: ev.awayScore && ev.awayScore.current != null ? ev.awayScore.current : null,
-      }}));
+      const cats = {cat_json};
+      const seen = new Set();
+      const events = [];
+      let proHeader = false;
+      try {{
+        const hdr = document.querySelector('header');
+        const avatar = hdr ? Array.from(hdr.querySelectorAll('img')).find(i =>
+          String(i.alt||'').toLowerCase().includes('user image') || String(i.src||'').toLowerCase().includes('avatar.sofascore.com')
+        ) : null;
+        proHeader = Boolean(avatar);
+      }} catch(e) {{}}
+      for (const cid of cats) {{
+        try {{
+          const resp = await fetch(`https://www.sofascore.com/api/v1/category/${{cid}}/scheduled-events/{date_str}`, {{ credentials: 'include' }});
+          if (!resp.ok) continue;
+          const data = await resp.json();
+          for (const ev of (data.events || [])) {{
+            if (!ev || seen.has(ev.id)) continue;
+            seen.add(ev.id);
+            events.push({{
+              id: ev.id,
+              slug: ev.slug || '',
+              customId: ev.customId || '',
+              startTimestamp: ev.startTimestamp,
+              status: ev.status ? ev.status.type : 'notstarted',
+              tournament: ev.tournament ? ev.tournament.name : '',
+              country: (ev.tournament && ev.tournament.category) ? ev.tournament.category.name : '',
+              home: ev.homeTeam ? ev.homeTeam.name : '',
+              homeId: ev.homeTeam ? ev.homeTeam.id : null,
+              away: ev.awayTeam ? ev.awayTeam.name : '',
+              awayId: ev.awayTeam ? ev.awayTeam.id : null,
+              homeScore: ev.homeScore && ev.homeScore.current != null ? ev.homeScore.current : null,
+              awayScore: ev.awayScore && ev.awayScore.current != null ? ev.awayScore.current : null,
+            }});
+          }}
+        }} catch(e) {{}}
+      }}
+      return {{ events, proHeader }};
     }})()
     """
     anchor_js = "return document.querySelectorAll('a[href*=\"/match/\"], a[href*=\"/event/\"], [class*=\"event\" i]').length > 0 || (document.body && document.body.innerText.length > 250);"
@@ -228,14 +272,14 @@ async def fetch_sofascore_calendar_cdp(
             "message": res.get("error") or "No se pudo consultar SofaScore en la ventana aislada.",
         }
 
-    events = res.get("value")
-    if isinstance(events, dict) and events.get("error"):
-        return {
-            "status": "CDP_FALLBACK",
-            "fetched": 0,
-            "message": f"SofaScore devolvió {events['error']}. Abre la ventana aislada en Configuración e inicia sesión.",
-        }
-    if not isinstance(events, list):
+    payload_val = res.get("value")
+    if isinstance(payload_val, dict):
+        events = payload_val.get("events") or []
+        pro_hdr = bool(payload_val.get("proHeader"))
+    elif isinstance(payload_val, list):
+        events = payload_val
+        pro_hdr = False
+    else:
         return {"status": "CDP_FALLBACK", "fetched": 0, "message": "Respuesta inesperada de SofaScore."}
 
     fetched = 0
@@ -309,10 +353,11 @@ async def fetch_sofascore_calendar_cdp(
             )
         fetched += 1
 
+    prefix = "SofaScore: sesión PRO activa · " if pro_hdr else ""
     return {
         "status": "OK_CDP",
         "fetched": fetched,
-        "message": f"Sincronizados {fetched} partido(s) desde tu sesión aislada de SofaScore.",
+        "message": f"{prefix}Sincronizados {fetched} partido(s) desde tu sesión aislada de SofaScore.",
     }
 
 
@@ -322,24 +367,37 @@ async def _resolve_sofascore_event_cdp(
     away_team: str,
     match_date: str,
 ) -> Dict[str, Any]:
-    """Resuelve event_id, slug y customId de SofaScore para partidos sofa-* o espn-*."""
+    """Resuelve event_id, slug y customId usando /api/v1/category/{id}/scheduled-events/{date} (HTTP 200)."""
     if match_id.startswith("sofa-"):
         ev_id = match_id.replace("sofa-", "").strip()
         if ev_id.isdigit():
             return {"ok": True, "event_id": ev_id, "slug": None, "custom_id": None}
 
+    cat_json = json.dumps(sorted(set(CATEGORY_BY_LEAGUE_TAG.values())))
     js = f"""
     (async () => {{
-      const resp = await fetch('https://www.sofascore.com/api/v1/sport/football/scheduled-events/{match_date}', {{ credentials: 'include' }});
-      if (!resp.ok) return {{ error: 'HTTP ' + resp.status }};
-      const data = await resp.json();
-      return (data.events || []).map(ev => ({{
-        id: ev.id,
-        slug: ev.slug || '',
-        customId: ev.customId || '',
-        home: ev.homeTeam ? ev.homeTeam.name : '',
-        away: ev.awayTeam ? ev.awayTeam.name : '',
-      }}));
+      const cats = {cat_json};
+      const seen = new Set();
+      const out = [];
+      for (const cid of cats) {{
+        try {{
+          const resp = await fetch(`https://www.sofascore.com/api/v1/category/${{cid}}/scheduled-events/{match_date}`, {{ credentials: 'include' }});
+          if (!resp.ok) continue;
+          const data = await resp.json();
+          for (const ev of (data.events || [])) {{
+            if (!ev || seen.has(ev.id)) continue;
+            seen.add(ev.id);
+            out.push({{
+              id: ev.id,
+              slug: ev.slug || '',
+              customId: ev.customId || '',
+              home: ev.homeTeam ? ev.homeTeam.name : '',
+              away: ev.awayTeam ? ev.awayTeam.name : '',
+            }});
+          }}
+        }} catch(e) {{}}
+      }}
+      return out;
     }})()
     """
     res = await cdp_browser.run_tab_script(
@@ -422,14 +480,25 @@ async def extract_sofascore_match_cdp(
           return {{ __err: String(e) }};
         }}
       }}
-      const userData = await getJson('/user');
-      const authOk = Boolean(userData && !userData.__httpError && !userData.__err && (userData.user || userData.id));
-      const authHttpStatus = (userData && userData.__httpError) ? userData.__httpError : null;
+      // Señal 1 en el DOM (avatar de usuario / ausencia de Sign in) — sin depender de /api/v1/user (HTTP 404)
+      const hdr = document.querySelector('header');
+      const domSignIn = hdr ? Boolean(Array.from(hdr.querySelectorAll('button, a')).find(e =>
+        /^(sign in|iniciar sesi[oó]n|log in)$/i.test((e.innerText || e.getAttribute('aria-label') || '').trim())
+      )) : false;
+      const domAvatar = hdr ? Boolean(Array.from(hdr.querySelectorAll('img')).find(i => {{
+        const alt = String(i.alt || '').toLowerCase();
+        const src = String(i.src || '').toLowerCase();
+        return alt.includes('user image') || alt.includes('avatar') || src.includes('avatar.sofascore.com');
+      }})) : false;
       const evData = await getJson('/event/{event_id}');
       const ev = (evData && evData.event) ? evData.event : null;
       const lineups = await getJson('/event/{event_id}/lineups');
       const pregame = await getJson('/event/{event_id}/pregame-form');
-      const h2h = await getJson('/event/{event_id}/h2h/events');
+      const h2hKey = (ev && ev.customId) ? ev.customId : '{custom_id or event_id}';
+      let h2h = await getJson(`/event/${{h2hKey}}/h2h/events`);
+      if (h2h && h2h.__httpError) {{
+        h2h = await getJson('/event/{event_id}/h2h/events');
+      }}
       const odds = await getJson('/event/{event_id}/odds/1/all');
 
       let homeStats = null;
@@ -489,8 +558,8 @@ async def extract_sofascore_match_cdp(
       }}
 
       return {{
-        authOk,
-        authHttpStatus,
+        domAvatar,
+        domSignIn,
         event: ev,
         eventErr: evData && evData.__httpError ? evData.__httpError : null,
         lineups,
@@ -530,10 +599,21 @@ async def extract_sofascore_match_cdp(
         ai_raw_text = str(val.get("aiText") or "")
         parsed_ai = _parse_ai_text(ai_raw_text)
         val["parsed_ai"] = parsed_ai
-        # Verificación obligatoria de sesión PRO en SofaScore (sin falsos positivos si el partido no tiene tab IA)
-        auth_status = val.get("authHttpStatus")
-        auth_ok = val.get("authOk")
+        # Verificación obligatoria de sesión PRO en el DOM (Señal 1: avatar/Sign in + Señal 2: sello Sofascore Pro / AI match forecast)
+        dom_avatar = bool(val.get("domAvatar"))
+        dom_sign_in = bool(val.get("domSignIn"))
         low_ai = ai_raw_text.lower()
+        pro_signal = any(
+            sig in low_ai
+            for sig in (
+                "sofascore pro",
+                "ai match forecast",
+                "full-time win probability",
+                "previsión del partido de la ia",
+                "prevision del partido de la ia",
+                "ai insights",
+            )
+        )
         paywall_hit = any(
             sig in low_ai
             for sig in (
@@ -546,14 +626,15 @@ async def extract_sofascore_match_cdp(
                 "hazte pro",
             )
         )
-        if auth_status in (401, 403) or (auth_ok is False and not parsed_ai.get("prob_1x2")):
-            reason = "Sesión de SofaScore no iniciada. Inicia sesión en tu cuenta PRO en la ventana aislada y pulsa Reanudar."
+        if dom_sign_in and not dom_avatar and not pro_signal:
+            reason = "Sesión de SofaScore no iniciada (aparece Sign in en cabecera). Inicia sesión en tu cuenta PRO y pulsa Reanudar."
             cdp_browser.trigger_auth_pause(reason, url=url)
             return {"ok": False, "auth_required": True, "error": reason}
         if paywall_hit and not parsed_ai.get("prob_1x2"):
             reason = "Se detectó bloqueo de suscripción SofaScore PRO. Verifica tu cuenta PRO en la ventana aislada y pulsa Reanudar."
             cdp_browser.trigger_auth_pause(reason, url=url)
             return {"ok": False, "auth_required": True, "error": reason}
+        val["pro_verified"] = bool(pro_signal or dom_avatar)
     return {"ok": True, "data": val}
 
 
@@ -730,6 +811,7 @@ async def extract_triunfobet_odds_cdp(
         // Priorizar placeholder exacto de TriunfoBet Altenar ("ingrese el nombre del equipo o de la liga")
         const findSearchInput = (curDocs) => {{
           const prioritized = [
+            'input[placeholder*="equipo o del campeonato" i]',
             'input[placeholder*="ingrese el nombre del equipo" i]',
             'input[placeholder*="equipo o de la liga" i]',
             'input[type="search"]',
@@ -894,7 +976,7 @@ async def extract_triunfobet_odds_cdp(
         "for (const el of (root.querySelectorAll ? root.querySelectorAll('*') : [])) { "
         "if (el.shadowRoot) t += ' ' + walkText(el.shadowRoot); } return t; }; "
         "const walkInput = (root) => { if (!root || !root.querySelector) return false; "
-        "if (root.querySelector('input[placeholder*=\"equipo o de la liga\" i], input[placeholder*=\"ingrese el nombre\" i], input[type=\"search\"], input[placeholder*=\"buscar\" i]')) return true; "
+        "if (root.querySelector('input[placeholder*=\"equipo o del campeonato\" i], input[placeholder*=\"equipo o de la liga\" i], input[placeholder*=\"ingrese el nombre\" i], input[type=\"search\"], input[placeholder*=\"buscar\" i]')) return true; "
         "for (const el of root.querySelectorAll('*')) { if (el.shadowRoot && walkInput(el.shadowRoot)) return true; } return false; }; "
         "const txt = walkText(document); "
         "const hasSearch = walkInput(document); "

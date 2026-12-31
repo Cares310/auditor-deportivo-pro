@@ -448,3 +448,30 @@ def test_v18_altenar_url_migration_and_auth_pause():
         assert res["state"] == "IDLE"
     finally:
         cdp_browser.state = prev_state
+
+
+def test_v19_english_ai_parser_and_category_map():
+    from automation.sofascore_triunfobet import CATEGORY_BY_LEAGUE_TAG, _parse_ai_text
+
+    assert set(CATEGORY_BY_LEAGUE_TAG.values()) == {1, 7, 12, 30, 31, 32, 44}
+    sample_en = """
+    Sofascore Pro
+    AI match forecast
+    Generated before kickoff
+    Arsenal are expected to control possession and win comfortably against Ipswich at home.
+    Full-time win probability
+    68% 19% 13%
+    Both teams to score
+    No 62%
+    Under 1.5 28%
+    Over 2.5 54%
+    Total yellow cards 3.5
+    Total corners 10.5
+    """
+    parsed = _parse_ai_text(sample_en)
+    assert parsed["found_ai"] is True
+    assert parsed["prob_1x2"] == {"1": 0.68, "X": 0.19, "2": 0.13}
+    assert parsed["btts_ia"] == {"pick": "No", "confianza": 0.62}
+    assert parsed["goles_prob"]["over_2_5"] == 0.54
+    assert parsed["estimados_ia"]["tarjetas_amarillas"] == 3.5
+    assert parsed["estimados_ia"]["corners_totales"] == 10.5

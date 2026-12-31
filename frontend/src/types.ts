@@ -296,6 +296,7 @@ export interface SessionCheckResponse {
   cdp_alive: boolean;
   profile_has_data: boolean;
   sofascore_logged_in: boolean | null;
+  sofascore_pro_verified?: boolean;
   sofascore_user: string | null;
   triunfobet_url: string;
   active_tabs: string[];
