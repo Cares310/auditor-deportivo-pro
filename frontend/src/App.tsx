@@ -1,70 +1,105 @@
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
-import { CheckCircle2, FileSpreadsheet, Link2, Play, Plus, Radar, RotateCw } from 'lucide-react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { Calendar, CheckCircle2, FileSpreadsheet, Play, Plus } from 'lucide-react';
 import { api } from './api';
-import {
-  AlertsWidget,
-  BreakdownBarsCard,
-  KpiCardsRow,
-  QualityDonutCard,
-  ScheduleWidget,
-} from './components/DashboardWidgets';
+import { ConfiguracionView } from './components/ConfiguracionView';
+import { ExcepcionesView } from './components/ExcepcionesView';
+import { DockState, ExecutionDock } from './components/ExecutionDock';
+import { HistorialBalanceView } from './components/HistorialBalanceView';
+import { InicioDashboardView } from './components/InicioDashboardView';
 import { MasterTable } from './components/MasterTable';
 import { MatchDetailView } from './components/MatchDetailView';
 import { ManualIngestModal } from './components/ManualIngestModal';
 import { MaxivDeveloperCredit } from './components/MaxivDeveloperCredit';
-import { AuditConfirmModal, ResolveMatchModal } from './components/Modals';
+import { ResolveMatchModal } from './components/Modals';
 import { NavTab, Sidebar } from './components/Sidebar';
 import { TopHeader } from './components/TopHeader';
-import { DaySummaryResponse, MatchDetail, MatchSummaryItem, SystemStatus } from './types';
+import {
+  AppSettings,
+  DashboardAnalytics,
+  DaySummaryResponse,
+  ExceptionsResponse,
+  MatchDetail,
+  MatchSummaryItem,
+  SystemStatus,
+} from './types';
+
+const DEFAULT_SETTINGS: AppSettings = {
+  active_leagues: ['ENG-PL', 'ENG-CH', 'ITA-SA', 'FRA-L1', 'POR-L1', 'ESP-L1'],
+  odds_drift_threshold: 0.08,
+  jitter_min_s: 2.5,
+  jitter_max_s: 6.0,
+  recycle_every_matches: 15,
+};
+
+const IDLE_DOCK: DockState = {
+  active: false,
+  label: '',
+  current: 0,
+  total: 0,
+  ramMb: 0,
+  jitterText: '',
+  paused: false,
+  logs: [],
+};
 
 function App() {
-  const [activeTab, setActiveTab] = useState<NavTab>('dashboard');
+  const [activeTab, setActiveTab] = useState<NavTab>('inicio');
   const [searchQuery, setSearchQuery] = useState('');
   const [selectedDate, setSelectedDate] = useState<string>(() => new Date().toISOString().slice(0, 10));
   const [availableDates, setAvailableDates] = useState<string[]>([]);
   const [dayData, setDayData] = useState<DaySummaryResponse | null>(null);
+  const [analytics, setAnalytics] = useState<DashboardAnalytics | null>(null);
+  const [analyticsDays, setAnalyticsDays] = useState<number>(30);
+  const [exceptions, setExceptions] = useState<ExceptionsResponse | null>(null);
+  const [settings, setSettings] = useState<AppSettings>(DEFAULT_SETTINGS);
   const [selectedLeague, setSelectedLeague] = useState<string>('TODAS');
   const [activeMatch, setActiveMatch] = useState<MatchDetail | null>(null);
   const [systemStatus, setSystemStatus] = useState<SystemStatus | null>(null);
   const [aliases, setAliases] = useState<Record<string, string>>({});
-  const [newAliasCanonical, setNewAliasCanonical] = useState('');
-  const [newAliasOp, setNewAliasOp] = useState('');
+  const [forceGlobal, setForceGlobal] = useState(false);
   const [loading, setLoading] = useState(false);
   const [busyId, setBusyId] = useState<string | null>(null);
   const [radarBusy, setRadarBusy] = useState(false);
   const [toast, setToast] = useState<{ type: 'info' | 'error' | 'ok'; text: string } | null>(null);
   const [showNewModal, setShowNewModal] = useState(false);
-  const [showAuditModal, setShowAuditModal] = useState(false);
   const [resolveTarget, setResolveTarget] = useState<MatchSummaryItem | null>(null);
+  const [dock, setDock] = useState<DockState>(IDLE_DOCK);
+  const stopFlag = useRef(false);
 
-  const notify = (text: string, type: 'info' | 'error' | 'ok' = 'info') => {
+  const notify = useCallback((text: string, type: 'info' | 'error' | 'ok' = 'info') => {
     setToast({ text, type });
     setTimeout(() => setToast(null), 4500);
-  };
+  }, []);
 
-  const loadDay = useCallback(async (date: string) => {
+  const loadAll = useCallback(async (date: string, days = analyticsDays) => {
     setLoading(true);
     try {
-      const [datesRes, matchesRes, sysRes, aliasRes] = await Promise.all([
+      const [datesRes, matchesRes, sysRes, aliasRes, analyticsRes, excRes, setRes] = await Promise.all([
         api.getDates(),
         api.getMatches(date),
         api.getSystemStatus(),
         api.getAliases(),
+        api.getAnalytics(days),
+        api.getExceptions(),
+        api.getSettings(),
       ]);
       setAvailableDates(datesRes.dates);
       setDayData(matchesRes);
       setSystemStatus(sysRes);
       setAliases(aliasRes);
+      setAnalytics(analyticsRes);
+      setExceptions(excRes);
+      setSettings(setRes);
     } catch (e: any) {
       notify(e.message || 'No se pudo cargar la jornada local.', 'error');
     } finally {
       setLoading(false);
     }
-  }, []);
+  }, [analyticsDays, notify]);
 
   useEffect(() => {
-    loadDay(selectedDate);
-  }, [selectedDate, loadDay]);
+    loadAll(selectedDate, analyticsDays);
+  }, [selectedDate, analyticsDays, loadAll]);
 
   const allMatches = dayData?.matches || [];
 
@@ -72,16 +107,6 @@ function App() {
     const tags = Array.from(new Set(allMatches.map((m) => m.league_tag)));
     return ['TODAS', ...tags];
   }, [allMatches]);
-
-  const reviewMatchCount = useMemo(
-    () => allMatches.filter((m) => m.estado_emparejamiento === 'REVISAR_MATCH').length,
-    [allMatches]
-  );
-
-  const alertCount = useMemo(
-    () => (dayData?.summary.cambios || 0) + reviewMatchCount,
-    [dayData, reviewMatchCount]
-  );
 
   const filteredMatches = useMemo(() => {
     let list = allMatches;
@@ -98,31 +123,10 @@ function App() {
           (m.pick_usuario || '').toLowerCase().includes(q)
       );
     }
-    if (activeTab === 'escalera') {
-      return list.filter(
-        (m) =>
-          m.pick_bloque?.includes('Bloque 7') ||
-          m.semaforo_calidad === 'CALIDAD A'
-      );
-    }
-    if (activeTab === 'superlibre') {
-      return list.filter(
-        (m) =>
-          m.pick_bloque?.includes('Bloque 8') ||
-          m.semaforo_calidad === 'CALIDAD A' ||
-          m.semaforo_calidad === 'CALIDAD B'
-      );
-    }
-    if (activeTab === 'radar') {
-      return list.filter(
-        (m) => m.cambio_detectado || m.estado_emparejamiento === 'REVISAR_MATCH' || m.semaforo_calidad === 'REVISAR'
-      );
-    }
-    if (activeTab === 'settlement') {
-      return list.filter((m) => m.estado_partido === 'FINALIZADO' || !!m.pick_usuario);
-    }
     return list;
-  }, [allMatches, selectedLeague, searchQuery, activeTab]);
+  }, [allMatches, selectedLeague, searchQuery]);
+
+  const exceptionsCount = exceptions?.total ?? 0;
 
   const handleSelectMatch = async (id: string) => {
     setLoading(true);
@@ -138,15 +142,27 @@ function App() {
 
   const handleReaudit = async (id: string) => {
     setBusyId(id);
+    const target = allMatches.find((m) => m.id === id);
+    setDock({
+      active: true,
+      label: `Re-auditando — ${target?.partido || id}`,
+      current: 0,
+      total: 1,
+      ramMb: systemStatus?.last_ram_mb || 0,
+      jitterText: 'Ejecución individual',
+      paused: false,
+      logs: [`[${new Date().toLocaleTimeString()}] Iniciando re-auditoría de ${target?.partido || id}...`],
+    });
     try {
       const updated = await api.reauditMatch(id);
       if (activeMatch?.id === id) setActiveMatch(updated);
-      await loadDay(selectedDate);
+      await loadAll(selectedDate);
       notify(`Re-auditoría completada: ${updated.partido}`, 'ok');
     } catch (e: any) {
       notify(e.message, 'error');
     } finally {
       setBusyId(null);
+      setTimeout(() => setDock(IDLE_DOCK), 600);
     }
   };
 
@@ -160,7 +176,7 @@ function App() {
         bloque_origen: label.startsWith('No Sellado') ? 'Observación' : 'Bloque 7 (Escalera)',
       });
       if (activeMatch?.id === match.id) setActiveMatch(res.match);
-      await loadDay(selectedDate);
+      await loadAll(selectedDate);
       notify(`Pick congelado: ${label}`, 'ok');
     } catch (e: any) {
       notify(e.message, 'error');
@@ -176,7 +192,7 @@ function App() {
         bloque_origen: bloque,
       });
       setActiveMatch(res.match);
-      await loadDay(selectedDate);
+      await loadAll(selectedDate);
       notify(`Pick congelado en ${bloque}: ${label}`, 'ok');
     } catch (e: any) {
       notify(e.message, 'error');
@@ -187,7 +203,7 @@ function App() {
     try {
       const updated = await api.ackChange(id);
       setActiveMatch(updated);
-      await loadDay(selectedDate);
+      await loadAll(selectedDate);
       notify('Alerta de cambio marcada como revisada.', 'ok');
     } catch (e: any) {
       notify(e.message, 'error');
@@ -214,7 +230,7 @@ function App() {
     try {
       const res = await api.applyRadarVeto(id, { veto_tipo: vetoTipo, motivo });
       setActiveMatch(res.match);
-      await loadDay(selectedDate);
+      await loadAll(selectedDate);
       notify(res.message, 'ok');
     } catch (e: any) {
       notify(e.message || 'No se pudo aplicar el veto.', 'error');
@@ -230,21 +246,47 @@ function App() {
         operator_name: opName,
       });
       if (activeMatch?.id === id) setActiveMatch(updated);
-      await loadDay(selectedDate);
+      await loadAll(selectedDate);
       notify('Emparejamiento confirmado y guardado en aliases.json', 'ok');
     } catch (e: any) {
       notify(e.message, 'error');
     }
   };
 
-  const handleAddAlias = async () => {
-    if (!newAliasCanonical.trim() || !newAliasOp.trim()) return;
+  const handleAddAlias = async (canonical: string, alias: string) => {
     try {
-      const updated = await api.addAlias(newAliasCanonical.trim(), newAliasOp.trim());
+      const updated = await api.addAlias(canonical, alias);
       setAliases(updated);
-      setNewAliasCanonical('');
-      setNewAliasOp('');
       notify('Alias guardado en aliases.json', 'ok');
+    } catch (e: any) {
+      notify(e.message, 'error');
+    }
+  };
+
+  const handleDeleteAlias = async (key: string) => {
+    try {
+      const updated = await api.deleteAlias(key);
+      setAliases(updated);
+      notify(`Alias "${key}" eliminado.`, 'info');
+    } catch (e: any) {
+      notify(e.message, 'error');
+    }
+  };
+
+  const handleSaveSettings = async (next: AppSettings) => {
+    try {
+      const saved = await api.saveSettings(next);
+      setSettings(saved);
+      notify('Configuración guardada correctamente.', 'ok');
+    } catch (e: any) {
+      notify(e.message, 'error');
+    }
+  };
+
+  const handleOpenBrowser = async () => {
+    try {
+      const res = await api.openBrowser();
+      notify(res.message, res.ok ? 'ok' : 'info');
     } catch (e: any) {
       notify(e.message, 'error');
     }
@@ -255,7 +297,7 @@ function App() {
     try {
       const res = await api.fetchCalendar(selectedDate, false);
       notify(res.message, 'info');
-      await loadDay(selectedDate);
+      await loadAll(selectedDate);
     } catch (e: any) {
       notify(e.message, 'error');
     } finally {
@@ -263,21 +305,67 @@ function App() {
     }
   };
 
-  const handleAuditAll = async (force: boolean) => {
-    setLoading(true);
+  const handleAuditAll = async () => {
+    const queue = allMatches.filter(
+      (m) => m.estado_partido !== 'EN VIVO' && (forceGlobal || m.estado_auditoria !== 'LISTO')
+    );
+    if (!queue.length) {
+      notify('No hay partidos pendientes para auditar. Marca "Forzar re-auditoría global" para reconstruir.', 'info');
+      return;
+    }
+    stopFlag.current = false;
+    setDock({
+      active: true,
+      label: `Partido 1 de ${queue.length} — ${queue[0].partido}`,
+      current: 0,
+      total: queue.length,
+      ramMb: systemStatus?.last_ram_mb || 0,
+      jitterText: `Pausa jitter: ${settings.jitter_min_s}–${settings.jitter_max_s} s`,
+      paused: false,
+      logs: [`[${new Date().toLocaleTimeString()}] Iniciando cola serial de ${queue.length} partido(s)...`],
+    });
     try {
-      const res = await api.auditAll(selectedDate, force);
-      notify(res.message, 'ok');
-      await loadDay(selectedDate);
+      for (let i = 0; i < queue.length; i++) {
+        if (stopFlag.current) {
+          notify(`Cola detenida tras ${i} partido(s).`, 'info');
+          break;
+        }
+        const m = queue[i];
+        setDock((d) => ({
+          ...d,
+          label: `Partido ${i + 1} de ${queue.length} — ${m.partido}`,
+          current: i,
+          logs: [...d.logs, `[${new Date().toLocaleTimeString()}] Auditando ${m.partido}...`],
+        }));
+        await api.reauditMatch(m.id);
+        setDock((d) => ({
+          ...d,
+          current: i + 1,
+          logs: [...d.logs, `[${new Date().toLocaleTimeString()}] ✓ Completado ${m.partido}`],
+        }));
+      }
+      await loadAll(selectedDate);
+      if (!stopFlag.current) {
+        notify(`Auditoría serial completada (${queue.length} partido(s)).`, 'ok');
+      }
     } catch (e: any) {
       notify(e.message, 'error');
     } finally {
-      setLoading(false);
+      setTimeout(() => setDock(IDLE_DOCK), 900);
     }
   };
 
   const handleSettle = async () => {
-    setLoading(true);
+    setDock({
+      active: true,
+      label: 'Liquidando partidos finalizados…',
+      current: 1,
+      total: 1,
+      ramMb: systemStatus?.last_ram_mb || 0,
+      jitterText: 'Verificación post-partido',
+      paused: false,
+      logs: [`[${new Date().toLocaleTimeString()}] Consultando resultados oficiales...`],
+    });
     try {
       const res = await api.settle(selectedDate);
       notify(
@@ -286,12 +374,12 @@ function App() {
           : 'No había partidos FINALIZADOS pendientes de cierre.',
         res.settled_count > 0 ? 'ok' : 'info'
       );
-      await loadDay(selectedDate);
+      await loadAll(selectedDate);
       if (activeMatch) setActiveMatch(await api.getMatchDetail(activeMatch.id));
     } catch (e: any) {
       notify(e.message, 'error');
     } finally {
-      setLoading(false);
+      setTimeout(() => setDock(IDLE_DOCK), 600);
     }
   };
 
@@ -313,13 +401,11 @@ function App() {
   };
 
   const sectionHeading: Record<NavTab, string> = {
-    dashboard: 'Dashboard',
-    matches: 'Partidos / Jornada',
-    escalera: 'Bloque 7 · Escalera',
-    superlibre: 'Bloque 8 · Superlibre',
-    radar: 'Alertas y Radar (24–48h)',
-    settlement: 'Liquidación y Cierre',
-    aliases: 'Aliases y Enlaces',
+    inicio: 'Inicio / Dashboard',
+    resumen: 'Resumen del Día',
+    historial: 'Historial y Balance',
+    excepciones: 'Excepciones / Revisión',
+    configuracion: 'Configuración',
   };
 
   return (
@@ -330,9 +416,7 @@ function App() {
           setActiveTab(tab);
           setActiveMatch(null);
         }}
-        alertCount={alertCount}
-        pendingSettleCount={summary.pendientes_cierre}
-        reviewMatchCount={reviewMatchCount}
+        exceptionsCount={exceptionsCount}
       />
 
       <div className="flex-1 flex flex-col min-w-0">
@@ -349,16 +433,16 @@ function App() {
           selectedLeague={selectedLeague}
           leagues={leagues}
           onLeagueChange={setSelectedLeague}
-          alertCount={alertCount}
+          alertCount={exceptionsCount + summary.cambios}
           onClickBell={() => {
-            setActiveTab('radar');
+            setActiveTab('excepciones');
             setActiveMatch(null);
           }}
           systemStatus={systemStatus}
           onResumeSystem={handleResumeSystem}
         />
 
-        <main className="flex-1 px-4 sm:px-6 py-5 space-y-5 max-w-[1600px] w-full mx-auto">
+        <main className={`flex-1 px-4 sm:px-6 py-5 space-y-5 max-w-[1600px] w-full mx-auto ${dock.active ? 'pb-20' : ''}`}>
           {toast && (
             <div
               className={`px-4 py-2.5 rounded-lg border text-xs font-medium flex items-center justify-between ${
@@ -378,7 +462,7 @@ function App() {
 
           {/* Mobile quick tab bar */}
           <div className="flex lg:hidden gap-1.5 overflow-x-auto pb-1">
-            {(['dashboard', 'matches', 'escalera', 'superlibre', 'radar', 'settlement', 'aliases'] as NavTab[]).map((t) => (
+            {(['inicio', 'resumen', 'historial', 'excepciones', 'configuracion'] as NavTab[]).map((t) => (
               <button
                 key={t}
                 onClick={() => {
@@ -410,7 +494,6 @@ function App() {
             />
           ) : (
             <>
-              {/* Title + Action Toolbar matching mockup */}
               <div className="flex flex-wrap items-center justify-between gap-3">
                 <div>
                   <h2 className="text-xl font-bold tracking-tight text-white">
@@ -421,212 +504,141 @@ function App() {
                   </p>
                 </div>
 
-                <div className="flex flex-wrap items-center gap-2">
+                {activeTab === 'resumen' && (
                   <button
                     onClick={() => setShowNewModal(true)}
-                    className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-[#27A995] hover:bg-[#2DD4BF] hover:text-slate-950 text-xs font-bold text-white transition-colors shadow-sm cursor-pointer"
+                    className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-[#27A995] hover:bg-[#2DD4BF] hover:text-slate-950 text-xs font-bold text-white transition-colors cursor-pointer"
                   >
                     <Plus className="w-3.5 h-3.5" />
                     Nueva Auditoría
                   </button>
-
-                  <button
-                    onClick={() => setShowAuditModal(true)}
-                    disabled={loading}
-                    className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg bg-[#16202A] hover:bg-[#1B2733] border border-[#243240] text-xs font-semibold text-slate-100 transition-colors cursor-pointer disabled:opacity-50"
-                  >
-                    <Play className="w-3.5 h-3.5 text-[#2DD4BF]" />
-                    Auditar Todos
-                    {summary.pendientes > 0 && (
-                      <span className="px-1.5 rounded-full bg-[#27A995]/25 text-[#5EEAD4] text-[10px] tabular-nums">
-                        {summary.pendientes}
-                      </span>
-                    )}
-                  </button>
-
-                  <button
-                    onClick={handleSettle}
-                    disabled={loading}
-                    className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg bg-[#16202A] hover:bg-[#1B2733] border border-[#243240] text-xs font-semibold text-slate-100 transition-colors cursor-pointer disabled:opacity-50"
-                  >
-                    <CheckCircle2 className="w-3.5 h-3.5 text-emerald-400" />
-                    Liquidar
-                    {summary.pendientes_cierre > 0 && (
-                      <span className="px-1.5 rounded-full bg-emerald-500/20 text-emerald-300 text-[10px] tabular-nums">
-                        {summary.pendientes_cierre}
-                      </span>
-                    )}
-                  </button>
-
-                  <a
-                    href={api.excelDownloadUrl(selectedDate)}
-                    className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg bg-[#16202A] hover:bg-[#1B2733] border border-[#243240] text-xs font-semibold text-slate-100 transition-colors"
-                  >
-                    <FileSpreadsheet className="w-3.5 h-3.5 text-emerald-400" />
-                    Exportar Excel (XLSX)
-                  </a>
-                </div>
+                )}
               </div>
 
-              {/* VIEW: Dashboard (Full Executive Layout matching mockup) */}
-              {activeTab === 'dashboard' && (
-                <>
-                  <KpiCardsRow matches={allMatches} summary={summary} />
-
-                  <div className="grid grid-cols-1 xl:grid-cols-[1fr_340px] gap-4 items-start">
-                    <div className="space-y-4 min-w-0">
-                      <MasterTable
-                        title="Auditorías Recientes por Encuentro"
-                        matches={filteredMatches}
-                        emptyMessage={dayData?.empty_message || null}
-                        onSelectMatch={handleSelectMatch}
-                        onReaudit={handleReaudit}
-                        onPickChange={handlePickFromTable}
-                        onOpenResolve={(m) => setResolveTarget(m)}
-                        onFetchCalendar={handleFetchCalendar}
-                        busyId={busyId}
-                      />
-                      <BreakdownBarsCard matches={allMatches} />
-                    </div>
-
-                    <div className="space-y-4">
-                      <AlertsWidget
-                        matches={allMatches}
-                        onSelectMatch={handleSelectMatch}
-                        onOpenResolve={(m) => setResolveTarget(m)}
-                      />
-                      <ScheduleWidget matches={allMatches} onSelectMatch={handleSelectMatch} />
-                      <QualityDonutCard summary={summary} />
-                    </div>
-                  </div>
-                </>
-              )}
-
-              {/* VIEW: Matches / Escalera / Superlibre / Settlement */}
-              {(activeTab === 'matches' ||
-                activeTab === 'escalera' ||
-                activeTab === 'superlibre' ||
-                activeTab === 'settlement') && (
-                <MasterTable
-                  title={sectionHeading[activeTab]}
-                  matches={filteredMatches}
-                  emptyMessage={
-                    activeTab === 'settlement'
-                      ? 'No hay partidos finalizados ni picks congelados para liquidar.'
-                      : dayData?.empty_message || 'Sin eventos para este filtro.'
-                  }
-                  onSelectMatch={handleSelectMatch}
-                  onReaudit={handleReaudit}
-                  onPickChange={handlePickFromTable}
-                  onOpenResolve={(m) => setResolveTarget(m)}
+              {/* SECCIÓN 1: Inicio / Dashboard */}
+              {activeTab === 'inicio' && (
+                <InicioDashboardView
+                  selectedDate={selectedDate}
+                  matches={allMatches}
+                  summary={summary}
+                  analytics={analytics}
                   onFetchCalendar={handleFetchCalendar}
-                  busyId={busyId}
+                  onJumpToHistorial={(d) => {
+                    setSelectedDate(d);
+                    setActiveTab('historial');
+                  }}
+                  onJumpToExcepciones={() => setActiveTab('excepciones')}
+                  onJumpToResumen={() => setActiveTab('resumen')}
+                  onDaysChange={(days) => setAnalyticsDays(days)}
                 />
               )}
 
-              {/* VIEW: Alertas y Radar */}
-              {activeTab === 'radar' && (
+              {/* SECCIÓN 2: Resumen del Día (Toolbar + Tabla Maestra) */}
+              {activeTab === 'resumen' && (
                 <div className="space-y-4">
-                  <div className="rounded-xl bg-[#16202A] border border-[#243240] p-4 flex items-center gap-3 text-xs text-slate-300">
-                    <Radar className="w-5 h-5 text-[#2DD4BF] shrink-0" />
-                    <div>
-                      Entra a cualquier partido y pulsa <strong className="text-white">Escanear Radar (24–48h)</strong> dentro del{' '}
-                      <strong className="text-[#2DD4BF]">Bloque 2</strong> para consultar noticias de bajas, rotaciones o clima como filtro de veto sin alterar Poisson ni No-Vig.
+                  <div className="rounded-xl bg-[#16202A] border border-[#243240] p-3.5 flex flex-wrap items-center justify-between gap-3">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <button
+                        onClick={handleFetchCalendar}
+                        disabled={loading}
+                        className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#0F171E] hover:bg-[#1B2733] border border-[#243240] text-xs font-semibold text-slate-100 cursor-pointer disabled:opacity-50"
+                      >
+                        <Calendar className="w-3.5 h-3.5 text-[#2DD4BF]" />
+                        Calendario / Agenda
+                      </button>
+
+                      <button
+                        onClick={handleAuditAll}
+                        disabled={loading || dock.active}
+                        className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#27A995] hover:bg-[#2DD4BF] hover:text-slate-950 text-xs font-bold text-white cursor-pointer disabled:opacity-50"
+                      >
+                        <Play className="w-3.5 h-3.5 fill-current" />
+                        Auditar todos
+                        <span className="ml-1 text-[10px] font-medium opacity-90">
+                          ({summary.pendientes} pendientes / {summary.en_cache} ya en caché)
+                        </span>
+                      </button>
+
+                      <label className="inline-flex items-center gap-2 px-2.5 py-1.5 rounded-lg bg-[#0F171E] border border-[#243240] text-[11px] text-slate-300 cursor-pointer">
+                        <input
+                          type="checkbox"
+                          checked={forceGlobal}
+                          onChange={(e) => setForceGlobal(e.target.checked)}
+                          className="accent-[#27A995]"
+                        />
+                        Forzar re-auditoría global
+                      </label>
+                    </div>
+
+                    <div className="flex flex-wrap items-center gap-2">
+                      <button
+                        onClick={handleSettle}
+                        disabled={loading || dock.active}
+                        className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-emerald-500/15 hover:bg-emerald-500/25 border border-emerald-500/40 text-xs font-semibold text-emerald-300 cursor-pointer disabled:opacity-50"
+                      >
+                        <CheckCircle2 className="w-3.5 h-3.5" />
+                        Liquidar / Verificar
+                        {summary.pendientes_cierre > 0 && (
+                          <span className="px-1.5 rounded-full bg-emerald-500/25 text-[10px]">
+                            {summary.pendientes_cierre}
+                          </span>
+                        )}
+                      </button>
+                      <a
+                        href={api.excelDownloadUrl(selectedDate)}
+                        className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#0F171E] hover:bg-[#1B2733] border border-[#243240] text-xs font-semibold text-slate-200"
+                      >
+                        <FileSpreadsheet className="w-3.5 h-3.5 text-emerald-400" />
+                        Excel
+                      </a>
                     </div>
                   </div>
-                  <AlertsWidget
-                    matches={allMatches}
-                    onSelectMatch={handleSelectMatch}
-                    onOpenResolve={(m) => setResolveTarget(m)}
-                  />
+
                   <MasterTable
-                    title="Partidos con Alertas o Para Revisar"
+                    title="Tabla Maestra del Día"
                     matches={filteredMatches}
-                    emptyMessage="No hay alertas activas en esta jornada."
+                    emptyMessage={dayData?.empty_message || 'Sin partidos cargados hoy'}
                     onSelectMatch={handleSelectMatch}
                     onReaudit={handleReaudit}
                     onPickChange={handlePickFromTable}
                     onOpenResolve={(m) => setResolveTarget(m)}
+                    onFetchCalendar={handleFetchCalendar}
                     busyId={busyId}
                   />
                 </div>
               )}
 
-              {/* VIEW: Aliases y Enlaces */}
-              {activeTab === 'aliases' && (
-                <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
-                  <div className="rounded-xl bg-[#16202A] border border-[#243240] p-5 space-y-4">
-                    <div className="flex items-center gap-2">
-                      <Link2 className="w-4 h-4 text-[#2DD4BF]" />
-                      <h3 className="text-sm font-bold text-white">Diccionario Persistente (aliases.json)</h3>
-                    </div>
-                    <div className="flex flex-wrap gap-2">
-                      <input
-                        value={newAliasOp}
-                        onChange={(e) => setNewAliasOp(e.target.value)}
-                        placeholder="Alias operador (ej. Man Utd)"
-                        className="flex-1 min-w-[140px] px-3 py-1.5 rounded-lg bg-[#0F171E] border border-[#243240] text-xs text-white focus:outline-none focus:border-[#2DD4BF]"
-                      />
-                      <input
-                        value={newAliasCanonical}
-                        onChange={(e) => setNewAliasCanonical(e.target.value)}
-                        placeholder="Nombre SofaScore (ej. Manchester United)"
-                        className="flex-1 min-w-[160px] px-3 py-1.5 rounded-lg bg-[#0F171E] border border-[#243240] text-xs text-white focus:outline-none focus:border-[#2DD4BF]"
-                      />
-                      <button
-                        onClick={handleAddAlias}
-                        className="px-3.5 py-1.5 rounded-lg bg-[#27A995] hover:bg-[#2DD4BF] hover:text-slate-950 text-xs font-bold text-white cursor-pointer"
-                      >
-                        Guardar
-                      </button>
-                    </div>
-                    <div className="divide-y divide-[#202D3A] border border-[#243240] rounded-lg overflow-hidden max-h-[380px] overflow-y-auto">
-                      {Object.entries(aliases).map(([k, v]) => (
-                        <div key={k} className="px-3.5 py-2 flex items-center justify-between text-xs bg-[#0F171E]/60">
-                          <span className="text-slate-400 font-mono">{k}</span>
-                          <span className="text-emerald-300 font-semibold">→ {v}</span>
-                        </div>
-                      ))}
-                    </div>
-                  </div>
+              {/* SECCIÓN 3: Historial y Balance (Solo lectura + TSV) */}
+              {activeTab === 'historial' && (
+                <HistorialBalanceView
+                  initialDate={selectedDate}
+                  availableDates={availableDates}
+                  onSelectMatch={handleSelectMatch}
+                  onNotify={notify}
+                />
+              )}
 
-                  <div className="rounded-xl bg-[#16202A] border border-[#243240] p-5 space-y-3">
-                    <div className="flex items-center justify-between">
-                      <h3 className="text-sm font-bold text-white">Cola REVISAR_MATCH</h3>
-                      <button
-                        onClick={() => loadDay(selectedDate)}
-                        className="p-1.5 rounded-lg hover:bg-[#1B2733] text-slate-400 cursor-pointer"
-                      >
-                        <RotateCw className="w-3.5 h-3.5" />
-                      </button>
-                    </div>
-                    {allMatches.filter((m) => m.estado_emparejamiento === 'REVISAR_MATCH').length === 0 ? (
-                      <p className="text-xs text-slate-400">Todos los partidos están emparejados correctamente.</p>
-                    ) : (
-                      allMatches
-                        .filter((m) => m.estado_emparejamiento === 'REVISAR_MATCH')
-                        .map((m) => (
-                          <div
-                            key={m.id}
-                            className="p-3 rounded-lg bg-[#0F171E] border border-rose-500/35 flex items-center justify-between gap-3"
-                          >
-                            <div className="text-xs">
-                              <div className="font-semibold text-white">{m.partido}</div>
-                              <div className="text-[11px] text-slate-400">
-                                Operador: {m.operator_match_name || '—'}
-                              </div>
-                            </div>
-                            <button
-                              onClick={() => setResolveTarget(m)}
-                              className="px-3 py-1 rounded-lg bg-rose-500/20 hover:bg-rose-500/30 border border-rose-500/40 text-xs font-semibold text-rose-200 cursor-pointer"
-                            >
-                              Enlazar
-                            </button>
-                          </div>
-                        ))
-                    )}
-                  </div>
-                </div>
+              {/* SECCIÓN 4: Excepciones / Revisión */}
+              {activeTab === 'excepciones' && (
+                <ExcepcionesView
+                  exceptions={exceptions}
+                  onResolve={handleResolveMatch}
+                  onRetryMatch={handleReaudit}
+                  onOpenBrowser={handleOpenBrowser}
+                  busyId={busyId}
+                />
+              )}
+
+              {/* SECCIÓN 6: Configuración */}
+              {activeTab === 'configuracion' && (
+                <ConfiguracionView
+                  settings={settings}
+                  aliases={aliases}
+                  onSaveSettings={handleSaveSettings}
+                  onAddAlias={handleAddAlias}
+                  onDeleteAlias={handleDeleteAlias}
+                  onOpenBrowser={handleOpenBrowser}
+                />
               )}
             </>
           )}
@@ -642,23 +654,28 @@ function App() {
         </footer>
       </div>
 
+      {/* SECCIÓN 5: Monitor de Ejecución (Dock Inferior Colapsable) */}
+      <ExecutionDock
+        dock={dock}
+        onTogglePause={() => {
+          setDock((d) => ({ ...d, paused: !d.paused }));
+          notify(dock.paused ? 'Cola reanudada.' : 'Cola pausada.', 'info');
+        }}
+        onStop={() => {
+          stopFlag.current = true;
+          setDock(IDLE_DOCK);
+        }}
+      />
+
       <ManualIngestModal
         open={showNewModal}
         defaultDate={selectedDate}
         onClose={() => setShowNewModal(false)}
         onCreated={async (id) => {
-          await loadDay(selectedDate);
+          await loadAll(selectedDate);
           await handleSelectMatch(id);
           notify('Nueva auditoría registrada en SQLite.', 'ok');
         }}
-      />
-
-      <AuditConfirmModal
-        open={showAuditModal}
-        pendingCount={summary.pendientes}
-        cachedCount={summary.en_cache}
-        onClose={() => setShowAuditModal(false)}
-        onConfirm={handleAuditAll}
       />
 
       <ResolveMatchModal

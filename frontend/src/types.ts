@@ -266,3 +266,83 @@ export interface SystemStatus {
   playwright_installed: boolean;
   last_log: string;
 }
+
+export interface StrategyStats {
+  total: number;
+  won: number;
+  lost: number;
+  settled: number;
+  hit_rate_pct: number;
+  net_units: number;
+  yield_pct: number;
+  active_streak: number;
+  rules_compliance_pct?: number;
+  recommended?: number;
+  executed?: number;
+}
+
+export interface DashboardAnalytics {
+  days: number;
+  today: string;
+  carry_over: {
+    prev_pending_settle: number;
+    exceptions_count: number;
+  };
+  latest_day: {
+    total: number;
+    sealed: number;
+    verde: number;
+    rojo: number;
+    nulo: number;
+    pendiente: number;
+    hit_rate_pct: number;
+  };
+  escalera: StrategyStats;
+  superlibre: StrategyStats;
+  semaforos_cmp: { calidad: string; total: number; won: number; lost: number; hit_rate_pct: number }[];
+  trend: { date: string; total: number; verde: number; rojo: number; hit_rate_pct: number }[];
+  top_leagues: { league_tag: string; matches: number; won: number; lost: number; hit_rate_pct: number | null; avg_ev_pct: number }[];
+  bottom_leagues: { league_tag: string; matches: number; won: number; lost: number; hit_rate_pct: number | null; avg_ev_pct: number }[];
+}
+
+export interface HistoryBalanceResponse {
+  date: string;
+  readonly: boolean;
+  balance: {
+    total_matches: number;
+    total_picks: number;
+    units_staked: number;
+    units_returned: number;
+    net_units: number;
+    roi_pct: number;
+    verde: number;
+    rojo: number;
+    nulo: number;
+    pendiente_cierre: number;
+  };
+  escalera: { total: number; verde: number; rojo: number; hit_rate_pct: number; net_units: number; yield_pct: number };
+  superlibre: { total: number; verde: number; rojo: number; hit_rate_pct: number; net_units: number; yield_pct: number };
+  matches: MatchSummaryItem[];
+  tsv_text: string;
+}
+
+export interface ExceptionsResponse {
+  total: number;
+  name_conflicts: MatchSummaryItem[];
+  data_failures: {
+    id: string;
+    partido: string;
+    league_tag: string;
+    error_code: string;
+    detalle: string;
+    updated_at: string;
+  }[];
+}
+
+export interface AppSettings {
+  active_leagues: string[];
+  odds_drift_threshold: number;
+  jitter_min_s: number;
+  jitter_max_s: number;
+  recycle_every_matches: number;
+}

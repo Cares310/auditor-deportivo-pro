@@ -149,6 +149,19 @@ class SerialBrowserWorker:
                 self.state = "ERROR"
                 return None
 
+    async def open_manual_window(self, url: str = "https://www.sofascore.com/") -> Dict[str, Any]:
+        """Abre la ventana visible de Chromium aislado para resolver CAPTCHAs o iniciar sesión."""
+        ok = await self.ensure_browser()
+        if not ok or self._page is None:
+            return {"ok": False, "message": self.last_log}
+        try:
+            await self._page.goto(url, wait_until="domcontentloaded", timeout=20000)
+            self.last_log = f"Navegador aislado abierto manualmente en {url}"
+            return {"ok": True, "message": self.last_log}
+        except Exception as exc:
+            self.last_log = f"Error abriendo navegador aislado: {exc}"
+            return {"ok": False, "message": self.last_log}
+
     async def close(self) -> None:
         if self._context is not None:
             await self._context.close()

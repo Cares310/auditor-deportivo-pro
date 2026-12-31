@@ -66,6 +66,18 @@ def save_alias(operator_name: str, sofascore_name: str) -> Dict[str, str]:
     return aliases
 
 
+def delete_alias(alias_key: str) -> Dict[str, str]:
+    DATA_DIR.mkdir(parents=True, exist_ok=True)
+    aliases = load_aliases()
+    norm = normalize_name(alias_key)
+    aliases.pop(alias_key, None)
+    aliases.pop(norm, None)
+    ALIASES_PATH.write_text(
+        json.dumps(aliases, indent=2, ensure_ascii=False), encoding="utf-8"
+    )
+    return aliases
+
+
 def levenshtein_distance(a: str, b: str) -> int:
     if a == b:
         return 0

@@ -1,4 +1,12 @@
-import { DaySummaryResponse, MatchDetail, SystemStatus } from './types';
+import {
+  AppSettings,
+  DashboardAnalytics,
+  DaySummaryResponse,
+  ExceptionsResponse,
+  HistoryBalanceResponse,
+  MatchDetail,
+  SystemStatus,
+} from './types';
 
 const API_BASE = '/api';
 
@@ -76,5 +84,19 @@ export const api = {
       method: 'POST',
       body: JSON.stringify({ canonical, alias }),
     }),
+  deleteAlias: (aliasKey: string) =>
+    request<Record<string, string>>(`/aliases/${encodeURIComponent(aliasKey)}`, {
+      method: 'DELETE',
+    }),
+  getAnalytics: (days = 30) =>
+    request<DashboardAnalytics>(`/dashboard/analytics?days=${days}`),
+  getHistoryBalance: (date: string) =>
+    request<HistoryBalanceResponse>(`/history/balance?date=${encodeURIComponent(date)}`),
+  getExceptions: () => request<ExceptionsResponse>('/exceptions'),
+  getSettings: () => request<AppSettings>('/settings'),
+  saveSettings: (payload: AppSettings) =>
+    request<AppSettings>('/settings', { method: 'PUT', body: JSON.stringify(payload) }),
+  openBrowser: () =>
+    request<{ ok: boolean; message: string }>('/system/open-browser', { method: 'POST' }),
   excelDownloadUrl: (date: string) => `${API_BASE}/export/excel?date=${encodeURIComponent(date)}`,
 };

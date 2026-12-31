@@ -18,18 +18,23 @@ from database import (
     ack_change_badge,
     apply_radar_veto,
     freeze_user_pick,
+    get_dashboard_analytics,
+    get_exceptions,
+    get_history_balance,
     get_match_detail,
+    get_settings,
     init_db,
     list_available_dates,
     list_matches_by_date,
     resolve_match_entity,
     save_audit_pass,
     save_radar_signals,
+    save_settings,
     seed_initial_data,
     settle_matches,
 )
 from excel_exporter import export_date_excel
-from matcher import load_aliases, save_alias
+from matcher import delete_alias, load_aliases, save_alias
 from models import (
     AliasEntry,
     AliasResolveRequest,
@@ -309,6 +314,42 @@ def get_aliases() -> Dict[str, str]:
 @app.post("/api/aliases")
 def add_alias(entry: AliasEntry) -> Dict[str, str]:
     return save_alias(entry.alias, entry.canonical)
+
+
+@app.delete("/api/aliases/{alias_key}")
+def remove_alias(alias_key: str) -> Dict[str, str]:
+    return delete_alias(alias_key)
+
+
+@app.get("/api/dashboard/analytics")
+def dashboard_analytics(days: int = Query(default=30, ge=1, le=365)) -> Dict[str, Any]:
+    return get_dashboard_analytics(days=days)
+
+
+@app.get("/api/history/balance")
+def history_balance(date: Optional[str] = Query(default=None)) -> Dict[str, Any]:
+    target = date or dt.date.today().isoformat()
+    return get_history_balance(target)
+
+
+@app.get("/api/exceptions")
+def exceptions_list() -> Dict[str, Any]:
+    return get_exceptions()
+
+
+@app.get("/api/settings")
+def read_settings() -> Dict[str, Any]:
+    return get_settings()
+
+
+@app.put("/api/settings")
+def update_settings(payload: Dict[str, Any]) -> Dict[str, Any]:
+    return save_settings(payload)
+
+
+@app.post("/api/system/open-browser")
+async def open_browser_manual() -> Dict[str, Any]:
+    return await browser_worker.open_manual_window()
 
 
 # Serve built frontend in desktop/production mode

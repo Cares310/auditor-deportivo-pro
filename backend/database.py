@@ -110,12 +110,60 @@ def init_db() -> None:
         conn.close()
 
 
+DEFAULT_SETTINGS: Dict[str, Any] = {
+    "active_leagues": ["ENG-PL", "ENG-CH", "ITA-SA", "FRA-L1", "POR-L1", "ESP-L1"],
+    "odds_drift_threshold": 0.08,
+    "jitter_min_s": 2.5,
+    "jitter_max_s": 6.0,
+    "recycle_every_matches": 15,
+}
+
+
+def get_settings() -> Dict[str, Any]:
+    conn = get_conn()
+    try:
+        rows = conn.execute("SELECT key, value FROM settings").fetchall()
+        merged = dict(DEFAULT_SETTINGS)
+        for r in rows:
+            try:
+                merged[r["key"]] = json.loads(r["value"])
+            except (TypeError, json.JSONDecodeError):
+                merged[r["key"]] = r["value"]
+        return merged
+    finally:
+        conn.close()
+
+
+def save_settings(data: Dict[str, Any]) -> Dict[str, Any]:
+    conn = get_conn()
+    try:
+        current = get_settings()
+        for k in DEFAULT_SETTINGS:
+            if k in data:
+                current[k] = data[k]
+        for k, v in current.items():
+            conn.execute(
+                "INSERT INTO settings (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+                (k, json.dumps(v, ensure_ascii=False)),
+            )
+        conn.commit()
+        return current
+    finally:
+        conn.close()
+
+
 def compute_pass_diff(
     prev_pass: Optional[Dict[str, Any]],
     curr_input: MatchInput,
     curr_report: Dict[str, Any],
+    drift_threshold: Optional[float] = None,
 ) -> Dict[str, Any]:
     """Calcula el diferencial analítico entre la pasada actual y la anterior (PDF 2 §4.2B & §5.2)."""
+    if drift_threshold is None:
+        try:
+            drift_threshold = float(get_settings().get("odds_drift_threshold", 0.08))
+        except Exception:
+            drift_threshold = 0.08
     if prev_pass is None:
         return {
             "is_baseline": True,
@@ -176,9 +224,9 @@ def compute_pass_diff(
     for dropped in sorted(prev_key - curr_key):
         lineup_changes.append(f"Rotación/Ausencia de jugador clave: {dropped}")
 
-    # Regla PDF 2 §5.1 y §5.2: POSIBLES no dispara alerta; CONFIRMADAS con cambios o movimiento >= ±0.08 sí.
+    # Regla PDF 2 §5.1 y §5.2: POSIBLES no dispara alerta; CONFIRMADAS con cambios o movimiento >= threshold sí.
     confirmed_now = curr_state == "CONFIRMADAS"
-    critical_odds = max_odds_move >= 0.08
+    critical_odds = max_odds_move >= float(drift_threshold)
     critical_lineup = confirmed_now and (bool(new_bajas) or bool(prev_key - curr_key))
     critical_change = (confirmed_now and critical_odds) or critical_lineup or (
         prev_pass["calidad"] != curr_report["calidad"]
@@ -188,7 +236,7 @@ def compute_pass_diff(
     if prev_pass["calidad"] != curr_report["calidad"]:
         verdict_change = f"Semáforo: {prev_pass['calidad']} → {curr_report['calidad']}"
     elif critical_odds:
-        verdict_change = f"Desplazamiento de cuota ≥ ±0.08 (máx {max_odds_move:.2f})"
+        verdict_change = f"Desplazamiento de cuota ≥ ±{float(drift_threshold):.2f} (máx {max_odds_move:.2f})"
     else:
         verdict_change = "Veredicto mantenido sin degradación."
 
@@ -696,6 +744,294 @@ def settle_matches(
     finally:
         conn.close()
     return {"settled_count": len(results), "items": results}
+
+
+def get_dashboard_analytics(days: int = 30) -> Dict[str, Any]:
+    """Calcula métricas acumuladas (Escalera vs Superlibre, A vs B, tendencia, ligas y arrastre)."""
+    conn = get_conn()
+    try:
+        rows = conn.execute("SELECT * FROM matches ORDER BY kickoff_iso ASC").fetchall()
+    finally:
+        conn.close()
+
+    today_str = dt.date.today().isoformat()
+    cutoff = (dt.date.today() - dt.timedelta(days=max(1, days) - 1)).isoformat()
+
+    all_items = [dict(r) for r in rows]
+    period_items = [m for m in all_items if m["match_date"] >= cutoff]
+
+    prev_pending_settle = sum(
+        1
+        for m in all_items
+        if m["match_date"] < today_str
+        and m["estado_partido"] == "FINALIZADO"
+        and m.get("pick_usuario")
+        and m["estado_liquidacion"] == "PENDIENTE_CIERRE"
+    )
+    exceptions_count = sum(
+        1
+        for m in all_items
+        if m["estado_emparejamiento"] == "REVISAR_MATCH"
+        or m["estado_auditoria"] in ("REVISAR", "REAUDITAR")
+    )
+
+    today_items = [m for m in all_items if m["match_date"] == today_str]
+    t_verde = sum(1 for m in today_items if m["estado_liquidacion"] == "VERDE")
+    t_rojo = sum(1 for m in today_items if m["estado_liquidacion"] == "ROJO")
+    t_nulo = sum(1 for m in today_items if m["estado_liquidacion"] == "NULO")
+    t_pend = sum(1 for m in today_items if m["estado_liquidacion"] == "PENDIENTE_CIERRE")
+    t_hit = round((t_verde / (t_verde + t_rojo)) * 100, 1) if (t_verde + t_rojo) > 0 else 0.0
+
+    # Escalera (Bloque 7) vs Superlibre (Bloque 8)
+    esc_picks = [
+        m for m in period_items if m.get("pick_usuario") and "Bloque 7" in (m.get("pick_bloque") or "")
+    ]
+    sup_picks = [
+        m for m in period_items if m.get("pick_usuario") and "Bloque 8" in (m.get("pick_bloque") or "")
+    ]
+
+    def _calc_strategy(picks: List[Dict[str, Any]]) -> Dict[str, Any]:
+        won = sum(1 for m in picks if m["estado_liquidacion"] == "VERDE")
+        lost = sum(1 for m in picks if m["estado_liquidacion"] == "ROJO")
+        settled = won + lost
+        hit = round((won / settled) * 100, 1) if settled > 0 else 0.0
+        staked = float(settled)
+        returned = sum(
+            float(m["pick_cuota"] or m["cuota_actual"] or 1.0)
+            for m in picks
+            if m["estado_liquidacion"] == "VERDE"
+        )
+        net = round(returned - staked, 2)
+        yld = round((net / staked) * 100, 1) if staked > 0 else 0.0
+        # Racha activa
+        streak = 0
+        for m in reversed(picks):
+            if m["estado_liquidacion"] == "VERDE":
+                streak += 1
+            elif m["estado_liquidacion"] == "ROJO":
+                break
+        return {
+            "total": len(picks),
+            "won": won,
+            "lost": lost,
+            "settled": settled,
+            "hit_rate_pct": hit,
+            "net_units": net,
+            "yield_pct": yld,
+            "active_streak": streak,
+        }
+
+    esc_stats = _calc_strategy(esc_picks)
+    sup_stats = _calc_strategy(sup_picks)
+
+    # Disciplina operativa (% de partidos con Bloque 7 cumplio_reglas = SÍ o N/A no violado)
+    b7_total = 0
+    b7_compliant = 0
+    sup_recommended = 0
+    for m in period_items:
+        rep = json.loads(m.get("latest_report_json") or "{}")
+        r8 = rep.get("reporte_8_bloques") or {}
+        b7_ok = (r8.get("bloque_7_escalera") or {}).get("cumplio_reglas_excel")
+        if b7_ok in ("SÍ", "NO"):
+            b7_total += 1
+            if b7_ok == "SÍ":
+                b7_compliant += 1
+        b8_dec = (r8.get("bloque_8_superlibre") or {}).get("decision", "")
+        if b8_dec.startswith("SELLAR"):
+            sup_recommended += 1
+
+    esc_stats["rules_compliance_pct"] = (
+        round((b7_compliant / b7_total) * 100, 1) if b7_total > 0 else 100.0
+    )
+    sup_stats["recommended"] = sup_recommended
+    sup_stats["executed"] = len(sup_picks)
+
+    # Comparativo Semáforos CALIDAD A vs B
+    def _sem_row(label: str) -> Dict[str, Any]:
+        grp = [m for m in period_items if m["semaforo_calidad"] == label]
+        won = sum(1 for m in grp if m["estado_liquidacion"] == "VERDE")
+        lost = sum(1 for m in grp if m["estado_liquidacion"] == "ROJO")
+        hit = round((won / (won + lost)) * 100, 1) if (won + lost) > 0 else 0.0
+        return {"calidad": label, "total": len(grp), "won": won, "lost": lost, "hit_rate_pct": hit}
+
+    # Tendencia diaria
+    by_date: Dict[str, List[Dict[str, Any]]] = {}
+    for m in period_items:
+        by_date.setdefault(m["match_date"], []).append(m)
+    trend = []
+    for d_str in sorted(by_date.keys()):
+        g = by_date[d_str]
+        w = sum(1 for m in g if m["estado_liquidacion"] == "VERDE")
+        l = sum(1 for m in g if m["estado_liquidacion"] == "ROJO")
+        hit = round((w / (w + l)) * 100, 1) if (w + l) > 0 else 0.0
+        trend.append(
+            {
+                "date": d_str,
+                "total": len(g),
+                "verde": w,
+                "rojo": l,
+                "hit_rate_pct": hit,
+            }
+        )
+
+    # Ranking por ligas (Top 3 / Bottom 2)
+    by_league: Dict[str, List[Dict[str, Any]]] = {}
+    for m in period_items:
+        by_league.setdefault(m["league_tag"], []).append(m)
+    league_rows = []
+    for lg, g in by_league.items():
+        w = sum(1 for m in g if m["estado_liquidacion"] == "VERDE")
+        l = sum(1 for m in g if m["estado_liquidacion"] == "ROJO")
+        hit = round((w / (w + l)) * 100, 1) if (w + l) > 0 else None
+        ev_vals = []
+        for m in g:
+            rep = json.loads(m.get("latest_report_json") or "{}")
+            if rep.get("mejor_ev") is not None:
+                ev_vals.append(float(rep["mejor_ev"]))
+        avg_ev = round((sum(ev_vals) / len(ev_vals)) * 100, 2) if ev_vals else 0.0
+        league_rows.append(
+            {
+                "league_tag": lg,
+                "matches": len(g),
+                "won": w,
+                "lost": l,
+                "hit_rate_pct": hit,
+                "avg_ev_pct": avg_ev,
+            }
+        )
+    league_rows.sort(key=lambda x: ((x["hit_rate_pct"] if x["hit_rate_pct"] is not None else -1), x["avg_ev_pct"]), reverse=True)
+
+    return {
+        "days": days,
+        "today": today_str,
+        "carry_over": {
+            "prev_pending_settle": prev_pending_settle,
+            "exceptions_count": exceptions_count,
+        },
+        "latest_day": {
+            "total": len(today_items),
+            "sealed": sum(1 for m in today_items if m.get("pick_usuario")),
+            "verde": t_verde,
+            "rojo": t_rojo,
+            "nulo": t_nulo,
+            "pendiente": t_pend,
+            "hit_rate_pct": t_hit,
+        },
+        "escalera": esc_stats,
+        "superlibre": sup_stats,
+        "semaforos_cmp": [_sem_row("CALIDAD A"), _sem_row("CALIDAD B")],
+        "trend": trend,
+        "top_leagues": league_rows[:3],
+        "bottom_leagues": list(reversed(league_rows[-2:])) if len(league_rows) > 3 else [],
+    }
+
+
+def get_history_balance(match_date: str) -> Dict[str, Any]:
+    """Devuelve balance de cierre en modo solo lectura + TSV listo para pegar en Excel/Sheets."""
+    matches = list_matches_by_date(match_date)
+    picks = [m for m in matches if m.get("pick_usuario")]
+    verde = sum(1 for m in picks if m["estado_liquidacion"] == "VERDE")
+    rojo = sum(1 for m in picks if m["estado_liquidacion"] == "ROJO")
+    nulo = sum(1 for m in picks if m["estado_liquidacion"] == "NULO")
+    pend = sum(1 for m in picks if m["estado_liquidacion"] == "PENDIENTE_CIERRE")
+
+    staked = float(verde + rojo)
+    returned = sum(
+        float(m["pick_cuota"] or m["cuota_actual"] or 1.0)
+        for m in picks
+        if m["estado_liquidacion"] == "VERDE"
+    )
+    net = round(returned - staked, 2)
+    roi = round((net / staked) * 100, 1) if staked > 0 else 0.0
+
+    def _split(bloque_key: str) -> Dict[str, Any]:
+        sub = [m for m in picks if bloque_key in (m.get("pick_bloque") or "")]
+        w = sum(1 for m in sub if m["estado_liquidacion"] == "VERDE")
+        l = sum(1 for m in sub if m["estado_liquidacion"] == "ROJO")
+        stk = float(w + l)
+        ret = sum(float(m["pick_cuota"] or m["cuota_actual"] or 1.0) for m in sub if m["estado_liquidacion"] == "VERDE")
+        n = round(ret - stk, 2)
+        return {
+            "total": len(sub),
+            "verde": w,
+            "rojo": l,
+            "hit_rate_pct": round((w / stk) * 100, 1) if stk > 0 else 0.0,
+            "net_units": n,
+            "yield_pct": round((n / stk) * 100, 1) if stk > 0 else 0.0,
+        }
+
+    # TSV output for Google Sheets / Excel copy
+    tsv_lines = ["Fecha\tHora\tLiga\tPartido\tCalidad\tPick\tCuota\tEstrategia\tResultado\tUnidades"]
+    for m in matches:
+        res = m["estado_liquidacion"]
+        cuota = m.get("pick_cuota") or m.get("cuota_actual") or ""
+        if m.get("pick_usuario") and res == "VERDE" and cuota:
+            units = f"+{float(cuota) - 1.0:.2f}"
+        elif m.get("pick_usuario") and res == "ROJO":
+            units = "-1.00"
+        else:
+            units = "0.00"
+        tsv_lines.append(
+            f"{m['match_date']}\t{m['kickoff_hhmm']}\t{m['league_tag']}\t{m['partido']}\t"
+            f"{m['semaforo_calidad']}\t{m.get('pick_usuario') or ''}\t{cuota}\t"
+            f"{m.get('pick_bloque') or ''}\t{res}\t{units}"
+        )
+
+    return {
+        "date": match_date,
+        "readonly": match_date < dt.date.today().isoformat(),
+        "balance": {
+            "total_matches": len(matches),
+            "total_picks": len(picks),
+            "units_staked": round(staked, 2),
+            "units_returned": round(returned, 2),
+            "net_units": net,
+            "roi_pct": roi,
+            "verde": verde,
+            "rojo": rojo,
+            "nulo": nulo,
+            "pendiente_cierre": pend,
+        },
+        "escalera": _split("Bloque 7"),
+        "superlibre": _split("Bloque 8"),
+        "matches": matches,
+        "tsv_text": "\n".join(tsv_lines),
+    }
+
+
+def get_exceptions() -> Dict[str, Any]:
+    """Devuelve conflictos de nombres (REVISAR_MATCH) y retenciones/fallos de datos."""
+    conn = get_conn()
+    try:
+        rows = conn.execute("SELECT * FROM matches ORDER BY kickoff_iso ASC").fetchall()
+    finally:
+        conn.close()
+
+    name_conflicts = []
+    data_failures = []
+    for r in rows:
+        item = _serialize_match_row(r, include_report=False)
+        if item["estado_emparejamiento"] == "REVISAR_MATCH":
+            name_conflicts.append(item)
+        if item["estado_auditoria"] in ("REVISAR", "REAUDITAR") or item["semaforo_calidad"] in ("REVISAR", "REAUDITAR"):
+            code = "FALTA_MERCADO" if item["semaforo_calidad"] == "REVISAR" else "TEXTO_TRUNCADO"
+            if item["estado_emparejamiento"] == "REVISAR_MATCH":
+                code = "CONFLICTO_NOMBRE"
+            data_failures.append(
+                {
+                    "id": item["id"],
+                    "partido": item["partido"],
+                    "league_tag": item["league_tag"],
+                    "error_code": code,
+                    "detalle": item["emparejamiento_detalle"] or item["cambio_motivo"] or "Revisión manual requerida.",
+                    "updated_at": item["updated_at"],
+                }
+            )
+    return {
+        "total": len(name_conflicts) + len(data_failures),
+        "name_conflicts": name_conflicts,
+        "data_failures": data_failures,
+    }
 
 
 def seed_initial_data() -> None:

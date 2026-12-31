@@ -11,9 +11,22 @@ BACKEND_DIR = Path(__file__).resolve().parent.parent
 if str(BACKEND_DIR) not in sys.path:
     sys.path.insert(0, str(BACKEND_DIR))
 
-from database import apply_radar_veto, compute_pass_diff, init_db, save_audit_pass, save_radar_signals, seed_initial_data, settle_matches
+from database import (
+    apply_radar_veto,
+    compute_pass_diff,
+    get_dashboard_analytics,
+    get_exceptions,
+    get_history_balance,
+    get_settings,
+    init_db,
+    save_audit_pass,
+    save_radar_signals,
+    save_settings,
+    seed_initial_data,
+    settle_matches,
+)
 from excel_exporter import export_date_excel
-from matcher import match_entity, save_alias
+from matcher import delete_alias, match_entity, save_alias
 from math_engine import auditar_partido, calc_novig_dict, calcular_poisson, classify_margin
 from models import MatchInput
 from news_radar import classify_signal, parse_rss_xml
@@ -223,3 +236,35 @@ def test_apply_radar_veto_preserves_poisson_and_adds_pass():
     conn.execute("DELETE FROM matches WHERE id = ?", ("test-radar-veto",))
     conn.commit()
     conn.close()
+
+
+def test_v11_settings_aliases_analytics_history_exceptions():
+    init_db()
+    seed_initial_data()
+
+    # Settings persistence
+    s = save_settings({"odds_drift_threshold": 0.12, "recycle_every_matches": 10})
+    assert s["odds_drift_threshold"] == 0.12
+    assert get_settings()["recycle_every_matches"] == 10
+    save_settings({"odds_drift_threshold": 0.08, "recycle_every_matches": 15})
+
+    # Delete alias
+    save_alias("temp delete club", "Liverpool")
+    after_del = delete_alias("temp delete club")
+    assert "temp delete club" not in after_del
+
+    # Dashboard analytics
+    an = get_dashboard_analytics(30)
+    assert "escalera" in an and "superlibre" in an
+    assert "semaforos_cmp" in an and len(an["semaforos_cmp"]) == 2
+    assert "carry_over" in an
+
+    # History balance + TSV
+    today = dt.date.today().isoformat()
+    hb = get_history_balance(today)
+    assert "balance" in hb and "tsv_text" in hb
+    assert hb["tsv_text"].startswith("Fecha\tHora\tLiga\tPartido")
+
+    # Exceptions
+    exc = get_exceptions()
+    assert "name_conflicts" in exc and "data_failures" in exc
