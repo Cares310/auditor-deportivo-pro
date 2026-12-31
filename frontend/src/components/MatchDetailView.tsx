@@ -111,7 +111,7 @@ export const MatchDetailView: React.FC<MatchDetailViewProps> = ({
             onClick={() => setShowOddsEdit((v) => !v)}
             className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#16202A] hover:bg-[#1B2733] border border-[#243240] text-xs font-semibold text-[#2DD4BF] cursor-pointer disabled:opacity-40"
           >
-            {showOddsEdit ? 'Cerrar Cuotas' : 'Cargar Cuotas TriunfoBet'}
+            {showOddsEdit ? 'Cerrar Cuotas' : 'Ajustar Cuotas (Casa Final)'}
           </button>
           <button
             disabled={blockReaudit || busy}

@@ -98,10 +98,14 @@ def test_ia_sum_alert_forces_sin_pick():
 
 
 def test_non_triunfobet_source_forces_sin_pick():
-    m = _fulham_arsenal_input()
-    m.triunfobet.fuente = "SofaScore"
-    res = auditar_partido(m)
-    assert res["calidad"] == "SIN PICK"
+    # v2.0.0: SofaScore PRO es fuente verificada; fuentes desconocidas fuerzan SIN PICK
+    m_ok = _fulham_arsenal_input()
+    m_ok.triunfobet.fuente = "SofaScore PRO"
+    assert auditar_partido(m_ok)["calidad"] == "CALIDAD A"
+
+    m_bad = _fulham_arsenal_input()
+    m_bad.triunfobet.fuente = "Fuente Desconocida"
+    assert auditar_partido(m_bad)["calidad"] == "SIN PICK"
 
 
 def test_bet_builder_veto():
@@ -487,3 +491,48 @@ def test_v191_american_odds_conversion():
     assert american_to_decimal("+120") == 2.2
     assert american_to_decimal("1.85") == 1.85
     assert american_to_decimal("--") is None
+
+
+def test_v20_sofascore_odds_parser():
+    from automation.sofascore_triunfobet import _extract_sofascore_all_odds
+
+    payload = {
+        "markets": [
+            {
+                "marketName": "Full time",
+                "choices": [
+                    {"name": "1", "fractionalValue": "4/7"},
+                    {"name": "X", "fractionalValue": "16/5"},
+                    {"name": "2", "fractionalValue": "19/4"},
+                ],
+            },
+            {
+                "marketName": "Double chance",
+                "choices": [
+                    {"name": "1X", "fractionalValue": "1/7"},
+                    {"name": "12", "fractionalValue": "1/5"},
+                    {"name": "X2", "fractionalValue": "5/4"},
+                ],
+            },
+            {
+                "marketName": "Both teams to score",
+                "choices": [
+                    {"name": "Yes", "fractionalValue": "4/5"},
+                    {"name": "No", "fractionalValue": "1/1"},
+                ],
+            },
+            {
+                "marketName": "Match goals",
+                "choiceGroup": "2.5",
+                "choices": [
+                    {"name": "Over", "fractionalValue": "4/6"},
+                    {"name": "Under", "fractionalValue": "6/5"},
+                ],
+            },
+        ]
+    }
+    parsed = _extract_sofascore_all_odds(payload)
+    assert parsed["1x2"] == {"1": 1.57, "X": 4.2, "2": 5.75}
+    assert parsed["doble_oportunidad"]["X2"] == 2.25
+    assert parsed["btts"] == {"Si": 1.8, "No": 2.0}
+    assert parsed["goles_ou"]["2.5"] == (1.67, 2.2)

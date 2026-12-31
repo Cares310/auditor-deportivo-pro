@@ -10,7 +10,7 @@ from typing import Any, Dict, Optional, Tuple
 import httpx
 
 
-APP_VERSION = "1.9.2"
+APP_VERSION = "2.0.0"
 DEFAULT_REPO_URL = "https://github.com/Cares310/auditor-deportivo-pro"
 
 

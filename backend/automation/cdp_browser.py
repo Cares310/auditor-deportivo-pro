@@ -28,7 +28,7 @@ from paths import get_data_dir
 
 CDP_PORT = 9222
 CDP_HTTP = f"http://127.0.0.1:{CDP_PORT}"
-RAM_THRESHOLD_MB = 400.0
+RAM_THRESHOLD_MB = 360.0
 
 
 def find_chromium_binary() -> Optional[str]:
@@ -425,7 +425,7 @@ class IsolatedCDPBrowser:
                     self.processed_count += 1
                     self.last_ram_mb = self._measure_ram_mb()
 
-                    if self.processed_count % 5 == 0:
+                    if self.processed_count % 8 == 0:
                         gc.collect()
                         if self.last_ram_mb > RAM_THRESHOLD_MB:
                             await self._cdp_call(ws, "Page.navigate", {"url": "about:blank"})
@@ -537,28 +537,28 @@ class IsolatedCDPBrowser:
             "profile_dir": str(self.profile_dir),
         }
 
-    async def apply_jitter(self, min_s: float = 2.8, max_s: float = 6.2, total_events: int = 1) -> None:
+    async def apply_jitter(self, min_s: float = 2.0, max_s: float = 4.0, total_events: int = 1) -> None:
         delay = random.uniform(min_s, max_s)
         self.last_log = f"Esperando jitter de seguridad ({delay:.1f}s)…"
         await asyncio.sleep(delay)
         if total_events > 20 and self.processed_count > 0 and self.processed_count % 8 == 0:
-            rest = random.uniform(45.0, 75.0)
-            self.last_log = f"Descanso de lote de seguridad ({rest:.0f}s)…"
+            rest = random.uniform(25.0, 40.0)
+            self.last_log = f"Descanso de lote y limpieza RAM ({rest:.0f}s)…"
             await asyncio.sleep(rest)
 
     async def open_visible_session(self, urls: Optional[List[str]] = None) -> Dict[str, Any]:
-        """Abre la ventana aislada de Edge/Chrome visible para login manual en SofaScore Pro y TriunfoBet."""
+        """Abre la ventana aislada de Edge/Chrome visible para login manual en SofaScore PRO."""
         binary = find_chromium_binary()
         if not binary:
             return {"ok": False, "message": "No se encontró Microsoft Edge ni Google Chrome en Windows."}
-        target_urls = urls or ["https://www.sofascore.com/", "https://triunfobet.com/altenar#/sport/66"]
+        target_urls = urls or ["https://www.sofascore.com/"]
 
         if await self._is_cdp_alive():
             try:
                 async with httpx.AsyncClient(timeout=3.0) as client:
                     for u in target_urls:
                         await client.put(f"{CDP_HTTP}/json/new?{u}")
-                self.last_log = "Ventana aislada enfocada con SofaScore y TriunfoBet."
+                self.last_log = "Ventana aislada enfocada en SofaScore PRO."
                 return {"ok": True, "message": self.last_log}
             except Exception:
                 pass
@@ -573,7 +573,7 @@ class IsolatedCDPBrowser:
             *target_urls,
         ]
         self._proc = subprocess.Popen(args, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-        self.last_log = "Ventana de navegador aislada abierta. Inicia sesión en SofaScore Pro y TriunfoBet; tu sesión quedará guardada."
+        self.last_log = "Ventana aislada abierta. Inicia sesión en SofaScore PRO; tu sesión quedará guardada."
         return {"ok": True, "message": self.last_log}
 
 

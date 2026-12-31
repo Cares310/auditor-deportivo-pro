@@ -1233,18 +1233,14 @@ def get_exceptions() -> Dict[str, Any]:
     finally:
         conn.close()
 
-    name_conflicts = []
+    name_conflicts: List[Dict[str, Any]] = []
     data_failures = []
     for r in rows:
         item = _serialize_match_row(r, include_report=False)
-        if item["estado_emparejamiento"] == "REVISAR_MATCH":
-            name_conflicts.append(item)
         if item["estado_auditoria"] in ("REVISAR", "REAUDITAR") or item["semaforo_calidad"] in ("REVISAR", "REAUDITAR"):
             det = str(item["emparejamiento_detalle"] or "")
             if det.startswith("[") and "]" in det:
                 code = det[1:det.index("]")].strip() or "REAUDITAR"
-            elif item["estado_emparejamiento"] == "REVISAR_MATCH":
-                code = "CONFLICTO_NOMBRE"
             elif item["semaforo_calidad"] == "REVISAR":
                 code = "FALTA_MERCADO"
             else:
@@ -1260,7 +1256,7 @@ def get_exceptions() -> Dict[str, Any]:
                 }
             )
     return {
-        "total": len(name_conflicts) + len(data_failures),
+        "total": len(data_failures),
         "name_conflicts": name_conflicts,
         "data_failures": data_failures,
     }

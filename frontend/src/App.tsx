@@ -390,7 +390,7 @@ function App() {
       setSettings(saved);
       notify(
         nextMode === 'cdp_sofascore_triunfobet'
-          ? 'Modo activo: CDP SofaScore Pro + TriunfoBet (navegador aislado).'
+          ? 'Modo activo: 100% SofaScore PRO (1 pestaña reciclada).'
           : 'Modo activo: ESPN Rápido (logos y stats públicas).',
         'ok'
       );
@@ -412,7 +412,7 @@ function App() {
         current: 0,
         total: queue.length,
         ramMb: systemStatus?.last_ram_mb || 0,
-        jitterText: `Espera real: 20s IA / 75s TB · Jitter ${settings.jitter_min_s}–${settings.jitter_max_s} s`,
+        jitterText: `100% SofaScore PRO · 1 pestaña · Jitter 2–4 s`,
         paused: false,
         logs: [`[${new Date().toLocaleTimeString()}] ${originLabel}: iniciando auditoría serial de ${queue.length} partido(s)...`],
       });
@@ -434,7 +434,7 @@ function App() {
             const diag = res.cdp_diagnostic;
             const suffix =
               diag && diag.mode === 'cdp_sofascore_triunfobet'
-                ? ` [${diag.sofascore_ai_found ? 'IA Pro' : 'SIN IA'} · ${diag.triunfobet_status === 'OK' ? 'TriunfoBet OK' : diag.triunfobet_status}]`
+                ? ` [${diag.sofascore_ai_found ? 'IA Pro' : 'SIN IA'} · ${diag.triunfobet_status === 'OK' ? 'Odds OK' : diag.triunfobet_status}]`
                 : '';
             setDock((d) => ({
               ...d,
@@ -741,7 +741,7 @@ function App() {
                       <button
                         onClick={handleToggleDataSourceMode}
                         disabled={loading || dock.active}
-                        title="Alternar entre Navegador Aislado (SofaScore Pro + TriunfoBet CDP) y ESPN Rápido"
+                        title="Alternar entre 100% SofaScore PRO (1 pestaña CDP) y ESPN Rápido"
                         className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border text-[11px] font-semibold cursor-pointer transition-colors disabled:opacity-50 ${
                           settings.data_source_mode === 'cdp_sofascore_triunfobet'
                             ? 'bg-[#27A995]/20 border-[#2DD4BF]/60 text-[#2DD4BF]'
@@ -756,7 +756,7 @@ function App() {
                           }`}
                         />
                         {settings.data_source_mode === 'cdp_sofascore_triunfobet'
-                          ? 'CDP: SofaScore Pro + TriunfoBet'
+                          ? '100% SofaScore PRO (CDP)'
                           : 'ESPN Rápido'}
                       </button>
 
@@ -831,6 +831,9 @@ function App() {
                     onFetchCalendar={() => handleFetchCalendar()}
                     busyId={busyId}
                   />
+                  <div className="rounded-lg bg-[#0F171E] border border-[#243240] px-4 py-2.5 text-[11px] text-slate-300">
+                    Cuotas de referencia obtenidas de SofaScore — verificar momio final antes de sellar.
+                  </div>
                 </div>
               )}
 

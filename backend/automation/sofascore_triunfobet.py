@@ -13,7 +13,7 @@ from database import (
     save_audit_pass,
     update_settlement_stats,
 )
-from matcher import load_aliases, match_pair, normalize_name
+from matcher import match_pair, normalize_name
 from models import (
     ArbitroInfo,
     BajaClave,
@@ -53,6 +53,8 @@ CATEGORY_BY_LEAGUE_TAG: Dict[str, int] = {
     "GER-BL": 30,
 }
 
+DEFAULT_TRIUNFOBET_URL = "https://www.sofascore.com/"
+
 
 def american_to_decimal(val: Any) -> Optional[float]:
     """Convierte cuota americana ('-175', '+320') o decimal ('1.57') a decimal."""
@@ -72,7 +74,7 @@ def american_to_decimal(val: Any) -> Optional[float]:
 
 
 def _frac_to_dec(val: Any) -> Optional[float]:
-    """Convierte cuota fraccional SofaScore ('5/4') o decimal a decimal."""
+    """Convierte cuota fraccional SofaScore ('5/4'), americana o decimal a decimal."""
     if val is None:
         return None
     if isinstance(val, (int, float)):
@@ -88,15 +90,11 @@ def _frac_to_dec(val: Any) -> Optional[float]:
                 return round(dec, 2) if 1.01 <= dec <= 60.0 else None
         except ValueError:
             return None
-    try:
-        f = float(s.replace(",", "."))
-        return round(f, 2) if 1.01 <= f <= 60.0 else None
-    except ValueError:
-        return None
+    return american_to_decimal(s)
 
 
 def _parse_ai_text(text: str) -> Dict[str, Any]:
-    """Parsea el texto visible de la pestaña 'Análisis con IA' de SofaScore Pro (ES/EN)."""
+    """Parsea el texto visible de la pestaña 'AI Insights' / 'Análisis con IA' de SofaScore PRO (ES/EN)."""
     out: Dict[str, Any] = {
         "found_ai": False,
         "prob_1x2": None,
@@ -127,7 +125,6 @@ def _parse_ai_text(text: str) -> Dict[str, Any]:
     if any(m in low for m in ai_markers):
         out["found_ai"] = True
 
-    # 1) Probabilidad 1X2: buscar ventana tras encabezado ES/EN
     pct_section = text
     m_sec = re.search(
         r"(?:probabilidad de victoria|full-?time win probability|win probability|sofascore\s*ai|ai match forecast)(.{0,320})",
@@ -149,7 +146,6 @@ def _parse_ai_text(text: str) -> Dict[str, Any]:
             out["found_ai"] = True
             break
 
-    # 2) BTTS IA
     m_btts = re.search(
         r"(?:ambos equipos marcar[áa]n|both teams to score)[^\n]{0,40}\n?\s*(s[íi]|yes|no)[^\d%]{0,30}(\d{1,3})\s*%",
         text,
@@ -162,7 +158,6 @@ def _parse_ai_text(text: str) -> Dict[str, Any]:
         out["btts_ia"] = {"pick": pick, "confianza": round(conf, 3)}
         out["found_ai"] = True
 
-    # 3) Goles totales (Menos de 1.5, Menos de 2.5, Más de 2.5, Más de 3.5)
     goal_patterns = [
         ("under_1_5", r"(?:menos de|under)\s*1[.,]5[^\d%]{0,25}(\d{1,3})\s*%"),
         ("under_2_5", r"(?:menos de|under)\s*2[.,]5[^\d%]{0,25}(\d{1,3})\s*%"),
@@ -177,7 +172,6 @@ def _parse_ai_text(text: str) -> Dict[str, Any]:
                 out["goles_prob"][key] = round(val / 100.0, 3)
                 out["found_ai"] = True
 
-    # 4) Estimados IA (tarjetas amarillas y córners)
     m_cards = re.search(
         r"(?:total de tarjetas amarillas|total yellow cards|tarjetas amarillas esperadas)[^\d]{0,20}(\d{1,2}(?:[.,]\d+)?)",
         text,
@@ -202,7 +196,6 @@ def _parse_ai_text(text: str) -> Dict[str, Any]:
         except ValueError:
             pass
 
-    # 5) Resumen IA (ES/EN)
     m_res = re.search(
         r"(?:previsi[óo]n del partido de la ia|ai match forecast|ai match preview)\s*(?:generado[^\n]*|generated[^\n]*)?\n+(.{40,650})",
         text,
@@ -210,13 +203,112 @@ def _parse_ai_text(text: str) -> Dict[str, Any]:
     )
     if m_res:
         cleaned = re.sub(r"\s+", " ", m_res.group(1)).strip()
-        # Cortar si entra en tabla de métricas
-        cleaned = re.split(r"(?:TOTAL|Ganador|Total de tarjetas|Both teams)", cleaned, maxsplit=1)[0].strip()
+        cleaned = re.split(r"(?:TOTAL|Ganador|Total de tarjetas|Total yellow|Both teams)", cleaned, maxsplit=1)[0].strip()
         if len(cleaned) >= 35:
             out["resumen_ia"] = cleaned[:500]
             out["found_ai"] = True
 
     return out
+
+
+def _extract_sofascore_all_odds(
+    odds_payload: Any, dom_odds_text: str = ""
+) -> Dict[str, Any]:
+    """Extrae 1X2, Doble Oportunidad, BTTS, Goles O/U (1.5/2.5/3.5), Córners y Tarjetas desde SofaScore PRO."""
+    extracted: Dict[str, Any] = {}
+    markets = (odds_payload.get("markets") or []) if isinstance(odds_payload, dict) else []
+
+    for m in markets:
+        name = str(m.get("marketName") or "").strip().lower()
+        cg = str(m.get("choiceGroup") or "").strip().replace(",", ".")
+        choices = m.get("choices") or []
+
+        if name in ("full time", "1x2", "match winner") and not extracted.get("1x2"):
+            d1x2: Dict[str, float] = {}
+            for ch in choices:
+                cn = str(ch.get("name") or "").strip().upper()
+                dec = _frac_to_dec(ch.get("fractionalValue") or ch.get("initialFractionalValue"))
+                if dec and cn in ("1", "X", "2"):
+                    d1x2[cn] = dec
+            if len(d1x2) == 3:
+                extracted["1x2"] = d1x2
+
+        elif "double chance" in name and not extracted.get("doble_oportunidad"):
+            ddc: Dict[str, float] = {}
+            for ch in choices:
+                cn = str(ch.get("name") or "").strip().upper().replace(" ", "")
+                dec = _frac_to_dec(ch.get("fractionalValue") or ch.get("initialFractionalValue"))
+                if dec and cn in ("1X", "12", "X2"):
+                    ddc[cn] = dec
+            if len(ddc) == 3:
+                extracted["doble_oportunidad"] = ddc
+
+        elif ("both teams to score" in name or "btts" in name) and not extracted.get("btts"):
+            dbtts: Dict[str, float] = {}
+            for ch in choices:
+                cn = str(ch.get("name") or "").strip().lower()
+                dec = _frac_to_dec(ch.get("fractionalValue") or ch.get("initialFractionalValue"))
+                if dec and cn in ("yes", "si", "sí"):
+                    dbtts["Si"] = dec
+                elif dec and cn == "no":
+                    dbtts["No"] = dec
+            if len(dbtts) == 2:
+                extracted["btts"] = dbtts
+
+        elif ("match goals" in name or "total goals" in name or name == "goals over/under") and cg in ("1.5", "2.5", "3.5"):
+            ov_v: Optional[float] = None
+            un_v: Optional[float] = None
+            for ch in choices:
+                cn = str(ch.get("name") or "").strip().lower()
+                dec = _frac_to_dec(ch.get("fractionalValue") or ch.get("initialFractionalValue"))
+                if not dec:
+                    continue
+                if "over" in cn or "más" in cn or "mas" in cn:
+                    ov_v = dec
+                elif "under" in cn or "menos" in cn:
+                    un_v = dec
+            if ov_v and un_v:
+                extracted.setdefault("goles_ou", {})[cg] = (ov_v, un_v)
+
+        elif "corner" in name and cg in ("8.5", "9.5", "10.5", "11.5"):
+            ov_v, un_v = None, None
+            for ch in choices:
+                cn = str(ch.get("name") or "").strip().lower()
+                dec = _frac_to_dec(ch.get("fractionalValue") or ch.get("initialFractionalValue"))
+                if dec and ("over" in cn or "más" in cn):
+                    ov_v = dec
+                elif dec and ("under" in cn or "menos" in cn):
+                    un_v = dec
+            if ov_v and un_v:
+                extracted.setdefault("corners_ou", {})[cg] = (ov_v, un_v)
+
+        elif "card" in name and cg in ("3.5", "4.5", "5.5"):
+            ov_v, un_v = None, None
+            for ch in choices:
+                cn = str(ch.get("name") or "").strip().lower()
+                dec = _frac_to_dec(ch.get("fractionalValue") or ch.get("initialFractionalValue"))
+                if dec and ("over" in cn or "más" in cn):
+                    ov_v = dec
+                elif dec and ("under" in cn or "menos" in cn):
+                    un_v = dec
+            if ov_v and un_v:
+                extracted.setdefault("tarjetas_ou", {})[cg] = (ov_v, un_v)
+
+    # Fallback DOM si /odds/1/all no trajo 1X2
+    if not extracted.get("1x2") and dom_odds_text:
+        m = re.search(
+            r"(?:full-?time|1x2|resultado final)[\s\S]{0,120}?1\s+([1-9]\d?[.,]\d{2})\s+X\s+([1-9]\d?[.,]\d{2})\s+2\s+([1-9]\d?[.,]\d{2})",
+            dom_odds_text,
+            flags=re.IGNORECASE,
+        )
+        if m:
+            o1 = float(m.group(1).replace(",", "."))
+            ox = float(m.group(2).replace(",", "."))
+            o2 = float(m.group(3).replace(",", "."))
+            if all(1.01 <= v <= 40.0 for v in (o1, ox, o2)):
+                extracted["1x2"] = {"1": round(o1, 2), "X": round(ox, 2), "2": round(o2, 2)}
+
+    return extracted
 
 
 async def fetch_sofascore_calendar_cdp(
@@ -281,6 +373,8 @@ async def fetch_sofascore_calendar_cdp(
         extract_js=js,
         timeout_s=20.0,
         quiet_ms=1300,
+        cushion_s=2.5,
+        extract_timeout_s=60.0,
     )
     if not res.get("ok"):
         return {
@@ -310,11 +404,11 @@ async def fetch_sofascore_calendar_cdp(
 
         mid = f"sofa-{ev['id']}"
         ts = ev.get("startTimestamp")
-        if ts:
-            fecha_hora = dt.datetime.fromtimestamp(int(ts)).isoformat(timespec="seconds")
-        else:
-            fecha_hora = f"{date_str}T12:00:00"
-
+        fecha_hora = (
+            dt.datetime.fromtimestamp(int(ts)).isoformat(timespec="seconds")
+            if ts
+            else f"{date_str}T12:00:00"
+        )
         st_raw = str(ev.get("status") or "").lower()
         estado = "EN VIVO" if st_raw == "inprogress" else ("FINALIZADO" if st_raw == "finished" else "PENDIENTE")
         score = (
@@ -333,11 +427,10 @@ async def fetch_sofascore_calendar_cdp(
             existing.marcador_final = score or existing.marcador_final
             existing.logo_local = existing.logo_local or logo_l
             existing.logo_visita = existing.logo_visita or logo_v
-            # Preserva intactos los partidos ya LISTO (regla PDF §3.2)
             save_audit_pass(
                 existing,
                 match_id=mid,
-                pass_label="Sync SofaScore CDP",
+                pass_label="Sync SofaScore PRO",
                 override_audit_status="PENDIENTE",
                 override_calidad="PENDIENTE",
             )
@@ -356,15 +449,15 @@ async def fetch_sofascore_calendar_cdp(
                 marcador_final=score,
                 sofascore_ia={
                     "prob_1x2": {"1": 0.34, "X": 0.33, "2": 0.33},
-                    "resumen_ia": "Importado desde tu sesión aislada de SofaScore en estado PENDIENTE. Pulsa Auditar todos o Re-auditar.",
+                    "resumen_ia": "Importado desde SofaScore PRO en estado PENDIENTE. Procesando en cola automática…",
                 },
                 stats={"global_stats": {"gf_local": 1.35, "gc_local": 1.25, "gf_visita": 1.25, "gc_visita": 1.35}},
-                triunfobet={"fuente": "Sin cuota (Ingresar TriunfoBet)"},
+                triunfobet={"fuente": "SofaScore PRO"},
             )
             save_audit_pass(
                 mi,
                 match_id=mid,
-                pass_label="Cartelera SofaScore",
+                pass_label="Cartelera SofaScore PRO",
                 override_audit_status="PENDIENTE",
                 override_calidad="PENDIENTE",
             )
@@ -420,7 +513,7 @@ async def _resolve_sofascore_event_cdp(
     res = await cdp_browser.run_tab_script(
         f"https://www.sofascore.com/football/{match_date}",
         js,
-        wait_s=2.0,
+        wait_s=1.5,
         timeout_s=25.0,
         navigate=True,
     )
@@ -432,8 +525,7 @@ async def _resolve_sofascore_event_cdp(
         }
     events = res.get("value")
     if not isinstance(events, list):
-        msg = events.get("error") if isinstance(events, dict) else "Respuesta inesperada"
-        return {"ok": False, "error": f"SofaScore búsqueda falló: {msg}"}
+        return {"ok": False, "error": "Respuesta inesperada buscando el partido en SofaScore."}
 
     norm_home = normalize_name(home_team)
     norm_away = normalize_name(away_team)
@@ -452,7 +544,6 @@ async def _resolve_sofascore_event_cdp(
                 "slug": ev.get("slug") or None,
                 "custom_id": ev.get("customId") or None,
             }
-        # Fallback por inclusión de token normalizado
         nh_ev = normalize_name(eh)
         na_ev = normalize_name(ea)
         sim = float(mp.get("similarity") or 0.0)
@@ -478,7 +569,7 @@ async def extract_sofascore_match_cdp(
     slug: Optional[str] = None,
     custom_id: Optional[str] = None,
 ) -> Dict[str, Any]:
-    """Extrae API autenticada + pestaña visible 'Análisis con IA' de SofaScore Pro."""
+    """Pipeline único 100% SofaScore PRO: AI Insights + Odds/Cuotas + Lineups en 1 pestaña reciclada."""
     if slug and custom_id:
         url = f"https://www.sofascore.com/football/match/{slug}/{custom_id}#id:{event_id}"
     else:
@@ -497,7 +588,9 @@ async def extract_sofascore_match_cdp(
           return {{ __err: String(e) }};
         }}
       }}
-      // Señal 1 en el DOM (avatar de usuario / ausencia de Sign in) — sin depender de /api/v1/user (HTTP 404)
+      const sleep = (ms) => new Promise(r => setTimeout(r, ms));
+
+      // Señal 1 en el DOM (avatar de usuario / ausencia de Sign in) — cero /api/v1/user (HTTP 404)
       const hdr = document.querySelector('header');
       const domSignIn = hdr ? Boolean(Array.from(hdr.querySelectorAll('button, a')).find(e =>
         /^(sign in|iniciar sesi[oó]n|log in)$/i.test((e.innerText || e.getAttribute('aria-label') || '').trim())
@@ -507,6 +600,7 @@ async def extract_sofascore_match_cdp(
         const src = String(i.src || '').toLowerCase();
         return alt.includes('user image') || alt.includes('avatar') || src.includes('avatar.sofascore.com');
       }})) : false;
+
       const evData = await getJson('/event/{event_id}');
       const ev = (evData && evData.event) ? evData.event : null;
       const lineups = await getJson('/event/{event_id}/lineups');
@@ -527,12 +621,6 @@ async def extract_sofascore_match_cdp(
         awayStats = await getJson(`/team/${{ev.awayTeam.id}}/unique-tournament/${{utId}}/season/${{sId}}/statistics/overall`);
       }}
 
-      // Intentar abrir la pestaña 'Análisis con IA' / 'AI Insights' visible en SofaScore Pro
-      // con scroll vertical automatizado (tramo superior e inferior, cero ratón físico)
-      let aiClicked = false;
-      let aiText = '';
-      let lineupDomStatus = '';
-      const sleep = (ms) => new Promise(r => setTimeout(r, ms));
       const findTab = (regex) => {{
         const candidates = Array.from(document.querySelectorAll('a, button, [role="tab"], div'));
         return candidates.find(el => {{
@@ -542,52 +630,76 @@ async def extract_sofascore_match_cdp(
           return regex.test(t);
         }});
       }};
+
+      const steppedScroll = async (maxSteps = 4) => {{
+        const chunks = [(document.body && document.body.innerText) ? document.body.innerText.slice(0, 12000) : ''];
+        const stepH = Math.max(400, Math.round((window.innerHeight || 800) * 0.6));
+        const maxH = Math.max(document.body ? document.body.scrollHeight : 0, stepH * 2);
+        let steps = 0;
+        for (let y = stepH; y < maxH && steps < maxSteps; y += stepH, steps++) {{
+          window.scrollTo(0, y);
+          await sleep(1700);
+          chunks.push((document.body && document.body.innerText) ? document.body.innerText.slice(0, 12000) : '');
+        }}
+        window.scrollTo(0, 0);
+        return chunks.reduce((best, cur) => (cur.length >= best.length ? cur : best), '');
+      }};
+
+      // 1) Pestaña AI Insights / Análisis con IA (hasta 20s + colchón 3s + scroll pausado 1.7s)
+      let aiClicked = false;
+      let aiText = '';
       try {{
         const tabEl = findTab(/^(an[áa]lisis con ia|ai insights|ai analysis|previsi[óo]n ia|sofascore ai)$/i)
           || findTab(/an[áa]lisis con ia|ai insights/i);
         if (tabEl) {{
           tabEl.click();
           aiClicked = true;
-          // Espera dinámica hasta 20s a que desaparezcan skeletons y aparezca AI match forecast / win probability
-          const aiDeadline = Date.now() + 20000;
-          while (Date.now() < aiDeadline) {{
-            const bodyLow = ((document.body && document.body.innerText) ? document.body.innerText : '').toLowerCase();
-            const hasSkeleton = Boolean(document.querySelector('[role="progressbar"], [aria-busy="true"], [class*="skeleton" i]'));
-            const hasForecast = bodyLow.includes('ai match forecast') || bodyLow.includes('full-time win probability')
-              || bodyLow.includes('previsión del partido de la ia') || bodyLow.includes('prevision del partido de la ia')
-              || bodyLow.includes('probabilidad de victoria');
-            if (hasForecast && !hasSkeleton) break;
+          const aiDl = Date.now() + 20000;
+          while (Date.now() < aiDl) {{
+            const bl = ((document.body && document.body.innerText) ? document.body.innerText : '').toLowerCase();
+            const hasSkel = Boolean(document.querySelector('[role="progressbar"], [aria-busy="true"], [class*="skeleton" i]'));
+            const hasFc = bl.includes('ai match forecast') || bl.includes('full-time win probability')
+              || bl.includes('previsión del partido de la ia') || bl.includes('prevision del partido de la ia')
+              || bl.includes('probabilidad de victoria');
+            if (hasFc && !hasSkel) break;
             await sleep(350);
           }}
-          // Colchón extra de estabilidad de 4s antes de leer
-          await sleep(4000);
+          await sleep(3000);
         }}
-        // Scroll lento y progresivo por tramos (~65% de viewport) con pausas fijas de 2s
-        const chunks = [];
-        chunks.push((document.body && document.body.innerText) ? document.body.innerText.slice(0, 12000) : '');
-        const stepH = Math.max(400, Math.round((window.innerHeight || 800) * 0.65));
-        const maxH = Math.max(document.body ? document.body.scrollHeight : 0, stepH * 2);
-        let steps = 0;
-        for (let y = stepH; y < maxH && steps < 5; y += stepH, steps++) {{
-          window.scrollTo(0, y);
-          await sleep(2000);
-          chunks.push((document.body && document.body.innerText) ? document.body.innerText.slice(0, 12000) : '');
-        }}
-        window.scrollTo(0, 0);
-        aiText = chunks.reduce((best, cur) => (cur.length >= best.length ? cur : best), '');
+        aiText = await steppedScroll(4);
+      }} catch (e) {{
+        aiText = (document.body && document.body.innerText) ? document.body.innerText.slice(0, 8000) : '';
+      }}
 
-        // Cambiar a pestaña Alineaciones para confirmar etiquetas POSIBLES / CONFIRMADAS en el DOM
+      // 2) Pestaña Odds / Cuotas (respaldo DOM hasta 15s + colchón 2.5s + scroll pausado)
+      let domOddsText = '';
+      try {{
+        const oddsTab = findTab(/^(odds|cuotas|momios)$/i);
+        if (oddsTab) {{
+          oddsTab.click();
+          const odDl = Date.now() + 15000;
+          while (Date.now() < odDl) {{
+            const ot = (document.body && document.body.innerText) ? document.body.innerText : '';
+            if (/\\b[1-9]\\d?[.,]\\d{{2}}\\b/.test(ot)) break;
+            await sleep(350);
+          }}
+          await sleep(2500);
+          domOddsText = await steppedScroll(2);
+        }}
+      }} catch (e) {{}}
+
+      // 3) Pestaña Lineups / Alineaciones (hasta 15s)
+      let lineupDomStatus = '';
+      try {{
         const luTab = findTab(/^(alineaciones|lineups)$/i);
         if (luTab) {{
           luTab.click();
-          await sleep(2000);
+          await sleep(1800);
           const luTxt = (document.body && document.body.innerText) ? document.body.innerText.slice(0, 3500).toLowerCase() : '';
           if (luTxt.includes('confirmada') || luTxt.includes('confirmed')) lineupDomStatus = 'CONFIRMADAS';
           else if (luTxt.includes('posible') || luTxt.includes('probable') || luTxt.includes('predicted')) lineupDomStatus = 'POSIBLES';
         }}
-      }} catch (e) {{
-        aiText = (document.body && document.body.innerText) ? document.body.innerText.slice(0, 8000) : '';
-      }}
+      }} catch (e) {{}}
 
       return {{
         domAvatar,
@@ -599,6 +711,7 @@ async def extract_sofascore_match_cdp(
         pregame,
         h2h,
         odds,
+        domOddsText,
         homeStats,
         awayStats,
         aiClicked,
@@ -610,7 +723,7 @@ async def extract_sofascore_match_cdp(
     anchor_js = (
         "const t = (document.body && document.body.innerText) ? document.body.innerText.toLowerCase() : ''; "
         "return t.includes('alineaciones') || t.includes('lineups') || t.includes('análisis con ia') "
-        "|| t.includes('ai insights') || t.includes('detalles') || t.includes('details') || t.length > 400;"
+        "|| t.includes('ai insights') || t.includes('odds') || t.includes('cuotas') || t.length > 400;"
     )
     res = await cdp_browser.wait_and_eval_4phase(
         url,
@@ -618,8 +731,8 @@ async def extract_sofascore_match_cdp(
         extract_js=js,
         timeout_s=20.0,
         quiet_ms=1300,
-        cushion_s=4.0,
-        extract_timeout_s=90.0,
+        cushion_s=3.0,
+        extract_timeout_s=110.0,
     )
     if not res.get("ok"):
         return {
@@ -633,7 +746,6 @@ async def extract_sofascore_match_cdp(
         ai_raw_text = str(val.get("aiText") or "")
         parsed_ai = _parse_ai_text(ai_raw_text)
         val["parsed_ai"] = parsed_ai
-        # Verificación obligatoria de sesión PRO en el DOM (Señal 1: avatar/Sign in + Señal 2: sello Sofascore Pro / AI match forecast)
         dom_avatar = bool(val.get("domAvatar"))
         dom_sign_in = bool(val.get("domSignIn"))
         low_ai = ai_raw_text.lower()
@@ -672,592 +784,6 @@ async def extract_sofascore_match_cdp(
     return {"ok": True, "data": val}
 
 
-DEFAULT_TRIUNFOBET_URL = "https://triunfobet.com/altenar#/sport/66"
-
-
-async def extract_triunfobet_odds_cdp(
-    home_team: str,
-    away_team: str,
-    triunfobet_url: str = DEFAULT_TRIUNFOBET_URL,
-    kickoff: Optional[str] = None,
-    league: Optional[str] = None,
-) -> Dict[str, Any]:
-    """Navega directo a TriunfoBet Altenar (sport/66), busca con aliases.json (Shadow DOM + 4 capas) y valida overround."""
-    target_url = (triunfobet_url or DEFAULT_TRIUNFOBET_URL).strip()
-    if not target_url.startswith("http"):
-        target_url = f"https://{target_url}"
-    # Nunca quedarse en la portada genérica sin /altenar
-    if "triunfobet.com" in target_url.lower() and "/altenar" not in target_url.lower():
-        target_url = DEFAULT_TRIUNFOBET_URL
-
-    q_home = normalize_name(home_team) or home_team
-    q_away = normalize_name(away_team) or away_team
-    aliases = load_aliases()
-    home_alias_tokens = [k for k, v in aliases.items() if normalize_name(v) == q_home]
-    away_alias_tokens = [k for k, v in aliases.items() if normalize_name(v) == q_away]
-    search_terms: List[str] = []
-    for t in [home_team, q_home, *home_alias_tokens, away_team, q_away, *away_alias_tokens]:
-        tok = (t or "").strip()
-        if tok and tok not in search_terms:
-            search_terms.append(tok)
-
-    payload_json = json.dumps(
-        {
-            "home": home_team,
-            "away": away_team,
-            "qHome": q_home,
-            "qAway": q_away,
-            "homeAliases": home_alias_tokens,
-            "awayAliases": away_alias_tokens,
-            "searchTerms": search_terms[:6],
-        },
-        ensure_ascii=False,
-    )
-
-    js = f"""
-    (async () => {{
-      const cfg = {payload_json};
-      const norm = (s) => (s || '').toLowerCase()
-        .normalize('NFD').replace(/[\\u0300-\\u036f]/g, '')
-        .replace(/[^a-z0-9\\s]/g, ' ').replace(/\\s+/g, ' ').trim();
-      const homeTokens = Array.from(new Set([
-        ...norm(cfg.qHome).split(' '),
-        ...(cfg.homeAliases || []).flatMap(a => norm(a).split(' ')),
-      ])).filter(t => t.length >= 3);
-      const awayTokens = Array.from(new Set([
-        ...norm(cfg.qAway).split(' '),
-        ...(cfg.awayAliases || []).flatMap(a => norm(a).split(' ')),
-      ])).filter(t => t.length >= 3);
-
-      const getDocs = () => {{
-        const docs = [document];
-        let crossOriginIframes = 0;
-        for (const fr of Array.from(document.querySelectorAll('iframe'))) {{
-          try {{
-            if (fr.contentDocument && fr.contentDocument.body) {{
-              docs.push(fr.contentDocument);
-            }} else {{
-              crossOriginIframes++;
-            }}
-          }} catch (e) {{
-            crossOriginIframes++;
-          }}
-        }}
-        return {{ docs, crossOriginIframes }};
-      }};
-
-      // Recorrido profundo incluyendo Shadow DOM abierto (Altenar) e iframes mismo origen
-      const collectRoots = (root, out = []) => {{
-        if (!root) return out;
-        out.push(root);
-        let all = [];
-        try {{ all = root.querySelectorAll('*'); }} catch (e) {{ return out; }}
-        for (const el of all) {{
-          if (el.shadowRoot) collectRoots(el.shadowRoot, out);
-        }}
-        return out;
-      }};
-
-      const queryAllDeep = (curDocs, selector) => {{
-        const hits = [];
-        for (const doc of curDocs) {{
-          const roots = collectRoots(doc, []);
-          for (const r of roots) {{
-            try {{
-              for (const el of r.querySelectorAll(selector)) hits.push(el);
-            }} catch (e) {{}}
-          }}
-        }}
-        return hits;
-      }};
-
-      const getDeepText = (curDocs) => {{
-        const parts = [];
-        for (const doc of curDocs) {{
-          if (doc.body && doc.body.innerText) parts.push(doc.body.innerText);
-          const roots = collectRoots(doc, []);
-          for (const r of roots) {{
-            if (r !== doc && r.textContent) parts.push(r.textContent);
-          }}
-        }}
-        return parts.join('\\n').slice(0, 32000);
-      }};
-
-      const setReactInput = (el, value) => {{
-        const proto = Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, 'value');
-        if (proto && proto.set) proto.set.call(el, value);
-        else el.value = value;
-        el.dispatchEvent(new Event('input', {{ bubbles: true, composed: true }}));
-        el.dispatchEvent(new Event('change', {{ bubbles: true, composed: true }}));
-        el.dispatchEvent(new KeyboardEvent('keydown', {{ key: 'Enter', code: 'Enter', keyCode: 13, bubbles: true, composed: true }}));
-        el.dispatchEvent(new KeyboardEvent('keyup', {{ key: 'Enter', code: 'Enter', keyCode: 13, bubbles: true, composed: true }}));
-      }};
-
-      const fireClick = (el) => {{
-        if (!el) return;
-        el.dispatchEvent(new MouseEvent('mousedown', {{ bubbles: true, composed: true }}));
-        el.dispatchEvent(new MouseEvent('mouseup', {{ bubbles: true, composed: true }}));
-        el.dispatchEvent(new MouseEvent('click', {{ bubbles: true, composed: true }}));
-      }};
-
-      const matchTextHasPair = (t) => {{
-        const n = norm(t);
-        if (!n) return false;
-        const okH = homeTokens.length ? homeTokens.some(tok => n.includes(tok)) : n.includes(norm(cfg.home));
-        const okA = awayTokens.length ? awayTokens.some(tok => n.includes(tok)) : n.includes(norm(cfg.away));
-        return okH && okA;
-      }};
-
-      const sleep = (ms) => new Promise(r => setTimeout(r, ms));
-      const waitNoSpin = async (maxMs = 3000) => {{
-        const dl = Date.now() + maxMs;
-        while (Date.now() < dl) {{
-          const spin = document.querySelector('[role="progressbar"], [aria-busy="true"], [class*="spinner" i], [class*="skeleton" i]');
-          if (!spin || !spin.offsetParent) break;
-          await sleep(200);
-        }}
-      }};
-      const hasToken = (n, tokens) => tokens.some(tok => n.includes(tok));
-      let {{ docs, crossOriginIframes }} = getDocs();
-      const candidates = [];
-
-      // Si ya estamos viendo el partido directamente, saltar búsqueda
-      let clickedEvent = false;
-      const tryClickEvent = (curDocs) => {{
-        // 1) Ruta exacta Altenar: EventBoxRoot -> CompetitorName -> click en CompetitorsWrapper
-        const boxes = queryAllDeep(curDocs, '[class*="EventBoxRoot"]');
-        for (const box of boxes) {{
-          const tx = (box.innerText || box.textContent || '').trim().replace(/\\s+/g, ' ');
-          const names = Array.from(box.querySelectorAll('[class*="CompetitorName"]'))
-            .map(e => (e.innerText || e.textContent || '').trim())
-            .filter(Boolean);
-          const pairLabel = names.length >= 2 ? `${{names[0]}} vs ${{names[1]}}` : tx;
-          const n = norm(pairLabel);
-          const okH = hasToken(n, homeTokens);
-          const okA = hasToken(n, awayTokens);
-          if (okH && okA) {{
-            const target = box.querySelector('[class*="CompetitorsWrapper"], [class*="EventBoxContainerBase"]') || box;
-            fireClick(target);
-            return pairLabel.slice(0, 120);
-          }} else if ((okH || okA) && candidates.length < 8) {{
-            if (!candidates.includes(pairLabel.slice(0, 100))) candidates.push(pairLabel.slice(0, 100));
-          }}
-        }}
-        // 2) Fallback genérico
-        const nodes = queryAllDeep(curDocs, 'a, button, [role="button"], [role="link"]');
-        const hits = [];
-        for (const el of nodes) {{
-          if (!el.offsetParent && el.getBoundingClientRect().width === 0) continue;
-          const tx = (el.innerText || el.textContent || '').trim().replace(/\\s+/g, ' ');
-          if (tx.length < 6 || tx.length > 140) continue;
-          const n = norm(tx);
-          if (hasToken(n, homeTokens) && hasToken(n, awayTokens)) {{
-            hits.push({{ el, tx }});
-          }}
-        }}
-        hits.sort((a, b) => a.tx.length - b.tx.length);
-        if (hits.length > 0) {{
-          fireClick(hits[0].el);
-          return hits[0].tx.slice(0, 120);
-        }}
-        return null;
-      }};
-
-      let clickedLabel = tryClickEvent(docs);
-      if (!clickedLabel) {{
-        // Priorizar placeholder exacto de TriunfoBet Altenar ("ingrese el nombre del equipo o de la liga")
-        const findSearchInput = (curDocs) => {{
-          const prioritized = [
-            'input[placeholder*="equipo o del campeonato" i]',
-            'input[placeholder*="ingrese el nombre del equipo" i]',
-            'input[placeholder*="equipo o de la liga" i]',
-            'input[type="search"]',
-            'input[placeholder*="buscar" i]',
-            'input[placeholder*="search" i]',
-            'input[placeholder*="equipo" i]',
-            '[class*="search" i] input',
-          ];
-          for (const sel of prioritized) {{
-            const list = queryAllDeep(curDocs, sel);
-            const vis = list.find(el => el.offsetParent || el.getBoundingClientRect().width > 0);
-            if (vis) return vis;
-            if (list.length > 0) return list[0];
-          }}
-          return null;
-        }};
-        let searchInput = findSearchInput(docs);
-        if (!searchInput) {{
-          const btns = queryAllDeep(docs, 'button, [role="button"], a');
-          const sBtn = btns.find(el => {{
-            if (!el.offsetParent && el.getBoundingClientRect().width === 0) return false;
-            const lbl = ((el.getAttribute('aria-label') || '') + ' ' + (el.className || '') + ' ' + (el.innerText || '')).toLowerCase();
-            return lbl.includes('buscar') || lbl.includes('search');
-          }});
-          if (sBtn) {{
-            sBtn.click();
-            await sleep(700);
-            await waitNoSpin(2000);
-          }}
-          ({{ docs, crossOriginIframes }} = getDocs());
-          searchInput = findSearchInput(docs);
-        }}
-
-        if (searchInput) {{
-          for (const q of (cfg.searchTerms || [homeTokens[0] || cfg.home, awayTokens[0] || cfg.away]).slice(0, 4)) {{
-            searchInput.focus();
-            setReactInput(searchInput, q);
-            await sleep(900);
-            await waitNoSpin(2600);
-            ({{ docs, crossOriginIframes }} = getDocs());
-            clickedLabel = tryClickEvent(docs);
-            if (clickedLabel) break;
-          }}
-        }}
-      }}
-
-      if (clickedLabel) {{
-        clickedEvent = true;
-        // Esperar hasta 75s tras abrir el partido a que cargue /event/{id} y rendericen los mercados reales
-        const postDeadline = Date.now() + 75000;
-        let marketReady = false;
-        while (Date.now() < postDeadline) {{
-          ({{ docs, crossOriginIframes }} = getDocs());
-          if (location.href.includes('/event/')) {{
-            const txtCheck = getDeepText(docs).toLowerCase();
-            const hasMarketAnchor = txtCheck.includes('1x2') || txtCheck.includes('total de goles') || txtCheck.includes('doble oportunidad');
-            const hasNumericOdds = /[+-]\\d{{3,4}}|\\b[1-9]\\d?[.,]\\d{{2}}\\b/.test(txtCheck);
-            const hasSpin = Boolean(queryAllDeep(docs, '[role="progressbar"], [aria-busy="true"], [class*="skeleton" i]').find(e => e.offsetParent));
-            if (hasMarketAnchor && hasNumericOdds && !hasSpin) {{
-              marketReady = true;
-              break;
-            }}
-          }}
-          await sleep(500);
-        }}
-        if (!marketReady) {{
-          return {{
-            pageUrl: location.href,
-            pageTitle: document.title || '',
-            crossOriginIframes,
-            clickedEvent: true,
-            clickedLabel,
-            candidates,
-            timedOutAfterOpen: true,
-            has1x2: false,
-            odds_1x2: [],
-          }};
-        }}
-        // Colchón de estabilidad de 4s antes de scrollear y leer mercados
-        await sleep(4000);
-        // Scroll lento y progresivo por tramos (~60% viewport) con pausa fija de 2s por tramo
-        const stepH = Math.max(400, Math.round((window.innerHeight || 800) * 0.6));
-        const maxH = Math.max(document.body ? document.body.scrollHeight : 0, stepH * 3);
-        let steps = 0;
-        for (let y = stepH; y < maxH && steps < 4; y += stepH, steps++) {{
-          window.scrollTo(0, y);
-          await sleep(2000);
-        }}
-        window.scrollTo(0, 0);
-        await sleep(600);
-        ({{ docs, crossOriginIframes }} = getDocs());
-      }}
-
-      // Parser dual: cuotas Americanas (+320 / -175) y Decimales (1.57)
-      const parseOddToken = (s) => {{
-        const t = String(s || '').trim().replace(',', '.');
-        if (/^[+-]\\d{{3,4}}$/.test(t)) {{
-          const num = parseFloat(t);
-          if (!num) return null;
-          const dec = num > 0 ? (1 + num / 100) : (1 + 100 / Math.abs(num));
-          return (dec >= 1.01 && dec <= 40.0) ? Math.round(dec * 100) / 100 : null;
-        }}
-        if (/^[1-9]\\d?\\.\\d{{2}}$/.test(t)) {{
-          const dec = parseFloat(t);
-          return (dec >= 1.01 && dec <= 40.0) ? Math.round(dec * 100) / 100 : null;
-        }}
-        return null;
-      }};
-
-      const getLeafStream = (curDocs) => {{
-        const items = [];
-        for (const doc of curDocs) {{
-          const roots = collectRoots(doc, []);
-          const targetRoots = roots.length > 1 ? roots.filter(r => r !== doc) : roots;
-          for (const r of targetRoots) {{
-            for (const el of r.querySelectorAll('*')) {{
-              if (el.children.length === 0) {{
-                const tx = (el.innerText || el.textContent || '').trim();
-                if (tx) items.push(tx);
-              }}
-            }}
-          }}
-        }}
-        return items;
-      }};
-
-      let leaf = getLeafStream(docs);
-
-      // Si el acordeón 'Ambos equipos marcan' está colapsado, expandirlo con composed: true
-      const tryExpandBtts = () => {{
-        const idxB = leaf.findIndex(x => /^ambos equipos marcan$/i.test(x));
-        if (idxB < 0) return false;
-        const win = leaf.slice(idxB + 1, idxB + 10);
-        const oddsInWin = win.map(parseOddToken).filter(v => v !== null);
-        if (oddsInWin.length >= 2) return false;
-        const hdrs = queryAllDeep(docs, 'div, span, button, p');
-        const target = hdrs.find(el => el.children.length <= 2 && /^ambos equipos marcan$/i.test((el.innerText || el.textContent || '').trim()));
-        if (target) {{
-          fireClick(target);
-          return true;
-        }}
-        return false;
-      }};
-      if (tryExpandBtts()) {{
-        await sleep(800);
-        ({{ docs, crossOriginIframes }} = getDocs());
-        leaf = getLeafStream(docs);
-      }}
-
-      const collectOddsAfter = (startIdx, count, maxScan = 16) => {{
-        const found = [];
-        for (let i = startIdx; i < Math.min(leaf.length, startIdx + maxScan); i++) {{
-          const v = parseOddToken(leaf[i]);
-          if (v !== null) found.push(v);
-          if (found.length >= count) break;
-        }}
-        return found;
-      }};
-
-      // 1X2: buscar el encabezado ^1x2$ que NO pertenece a CUOTAS MEJORADAS
-      let odds1x2 = [];
-      for (let i = 0; i < leaf.length; i++) {{
-        if (/^(1x2|resultado del partido|tiempo completo|ganador del partido|match result)$/i.test(leaf[i])) {{
-          const prevWindow = leaf.slice(Math.max(0, i - 4), i).join(' ').toUpperCase();
-          if (prevWindow.includes('CUOTAS MEJORADAS') || prevWindow.includes('BOOST')) continue;
-          const next3 = collectOddsAfter(i + 1, 3, 14);
-          if (next3.length === 3) {{
-            odds1x2 = next3;
-            break;
-          }}
-        }}
-      }}
-
-      // Doble oportunidad
-      let oddsDC = [];
-      const dcIdx = leaf.findIndex(x => /^(doble oportunidad|double chance)$/i.test(x));
-      if (dcIdx >= 0) {{
-        const next3 = collectOddsAfter(dcIdx + 1, 3, 14);
-        if (next3.length === 3) oddsDC = next3;
-      }}
-
-      // BTTS (Ambos equipos marcan) — evitar coincidencias dentro de CUOTAS MEJORADAS
-      let oddsBtts = [];
-      for (let i = 0; i < leaf.length; i++) {{
-        if (/^(ambos equipos marcan|ambos equipos anotan|both teams to score)$/i.test(leaf[i])) {{
-          const prevW = leaf.slice(Math.max(0, i - 4), i).join(' ').toUpperCase();
-          if (prevW.includes('CUOTAS MEJORADAS') || prevW.includes('BOOST')) continue;
-          const slice = leaf.slice(i + 1, i + 10);
-          const hasYesNo = slice.some(x => /^(s[ií]|yes|no)$/i.test(x));
-          const next2 = collectOddsAfter(i + 1, 2, 10);
-          if (next2.length === 2 && (hasYesNo || slice.length >= 2)) {{
-            oddsBtts = next2;
-            break;
-          }}
-        }}
-      }}
-
-      // Total de goles (O/U 1.5, 2.5, 3.5)
-      const golesOU = {{}};
-      for (let i = 0; i < leaf.length; i++) {{
-        const mOv = /^(?:m[áa]s de|over)\\s*(1\\.5|2\\.5|3\\.5)$/i.exec(leaf[i]);
-        if (mOv) {{
-          const line = mOv[1];
-          const ov = parseOddToken(leaf[i + 1]);
-          const mUn = /^(?:menos de|under)\\s*(1\\.5|2\\.5|3\\.5)$/i.exec(leaf[i + 2] || '');
-          const un = (mUn && mUn[1] === line) ? parseOddToken(leaf[i + 3]) : null;
-          if (ov !== null && un !== null && !golesOU[line]) {{
-            golesOU[line] = [ov, un];
-          }}
-        }}
-      }}
-
-      // Corners y Tarjetas O/U si aparecen visibles
-      const cornersOU = {{}};
-      const tarjetasOU = {{}};
-      const allText = leaf.join('\\n').slice(0, 28000);
-      const loginWall = /iniciar sesi[óo]n|log\\s*in|ingresar a tu cuenta/i.test(allText) && !clickedEvent && odds1x2.length < 3;
-
-      return {{
-        pageUrl: location.href,
-        pageTitle: document.title || '',
-        crossOriginIframes,
-        clickedEvent,
-        clickedLabel,
-        candidates,
-        loginWall,
-        has1x2: odds1x2.length === 3,
-        odds_1x2: odds1x2,
-        doble_oportunidad: oddsDC,
-        btts: oddsBtts,
-        goles_ou: golesOU,
-        corners_ou: cornersOU,
-        tarjetas_ou: tarjetasOU,
-        textPreview: leaf.slice(0, 40).join(' | ').slice(0, 320),
-      }};
-    }})()
-    """
-
-    anchor_js = (
-        "const walkText = (root) => { let t = ''; if (!root) return t; "
-        "if (root.innerText) t += root.innerText; "
-        "for (const el of (root.querySelectorAll ? root.querySelectorAll('*') : [])) { "
-        "if (el.shadowRoot) t += ' ' + walkText(el.shadowRoot); } return t; }; "
-        "const walkInput = (root) => { if (!root || !root.querySelector) return false; "
-        "if (root.querySelector('input[placeholder*=\"equipo o del campeonato\" i], input[placeholder*=\"equipo o de la liga\" i], input[placeholder*=\"ingrese el nombre\" i], input[type=\"search\"], input[placeholder*=\"buscar\" i]')) return true; "
-        "for (const el of root.querySelectorAll('*')) { if (el.shadowRoot && walkInput(el.shadowRoot)) return true; } return false; }; "
-        "const txt = walkText(document); "
-        "const hasSearch = walkInput(document); "
-        "const hasOdds = /\\b[1-9]\\d?[.,]\\d{2}\\b/.test(txt); "
-        "const hasIframe = document.querySelectorAll('iframe').length > 0; "
-        "return hasSearch || hasOdds || hasIframe || txt.trim().length > 250;"
-    )
-    res = await cdp_browser.wait_and_eval_4phase(
-        target_url,
-        anchor_js=anchor_js,
-        extract_js=js,
-        timeout_s=75.0,
-        quiet_ms=1300,
-        cushion_s=4.0,
-        extract_timeout_s=180.0,
-    )
-    if not res.get("ok"):
-        return {
-            "ok": False,
-            "antibot": bool(res.get("antibot")),
-            "timeout": bool(res.get("timeout")),
-            "triunfobet_status": (
-                "PAUSADO_ANTIBOT"
-                if res.get("antibot")
-                else ("TIMEOUT_CARGA" if res.get("timeout") else "ERROR_CDP")
-            ),
-            "triunfobet_detail": res.get("error") or "No se pudo abrir TriunfoBet.",
-        }
-
-    val = res.get("value") or {}
-    if not isinstance(val, dict):
-        return {
-            "ok": False,
-            "triunfobet_status": "RESPUESTA_INVALIDA",
-            "triunfobet_detail": "Respuesta inesperada del DOM de TriunfoBet.",
-        }
-
-    if val.get("timedOutAfterOpen"):
-        return {
-            "ok": False,
-            "timeout": True,
-            "triunfobet_status": "TIMEOUT_CARGA",
-            "triunfobet_detail": "Timeout en TriunfoBet tras 75s esperando mercados después de abrir el partido.",
-            "page_title": val.get("pageTitle"),
-        }
-
-    # Validar emparejamiento 4 capas en Python (incluye nombres cortos de Altenar ej. 'Swansea' -> 'Swansea City')
-    clicked_label = str(val.get("clickedLabel") or "").strip()
-    if clicked_label:
-        mp = match_pair(home_team, away_team, clicked_label, kickoff, league)
-        if mp["status"] == "REVISAR_MATCH":
-            parts = re.split(r"\s+vs\.?\s+", clicked_label, flags=re.IGNORECASE)
-            short_ok = False
-            if len(parts) == 2:
-                nh_s, na_s = normalize_name(home_team), normalize_name(away_team)
-                nh_o, na_o = normalize_name(parts[0]), normalize_name(parts[1])
-                ok_h = (nh_o == nh_s) or (len(nh_o) >= 5 and nh_s.split(" ")[0] == nh_o)
-                ok_a = (na_o == na_s) or (len(na_o) >= 5 and na_s.split(" ")[0] == na_o)
-                short_ok = ok_h and ok_a
-            if not short_ok:
-                return {
-                    "ok": False,
-                    "triunfobet_status": "REVISAR_MATCH",
-                    "candidate_name": clicked_label,
-                    "triunfobet_detail": f"Emparejamiento ambiguo en TriunfoBet: {mp['reason']}",
-                    "page_title": val.get("pageTitle"),
-                }
-
-    extracted: Dict[str, Any] = {}
-    if val.get("has1x2") and len(val.get("odds_1x2") or []) == 3:
-        o1, ox, o2 = [round(float(x), 2) for x in val["odds_1x2"][:3]]
-        extracted["1x2"] = {"1": o1, "X": ox, "2": o2}
-    if len(val.get("doble_oportunidad") or []) == 3:
-        d1x, d12, dx2 = [round(float(x), 2) for x in val["doble_oportunidad"][:3]]
-        extracted["doble_oportunidad"] = {"1X": d1x, "12": d12, "X2": dx2}
-    if len(val.get("btts") or []) == 2:
-        bs, bn = [round(float(x), 2) for x in val["btts"][:2]]
-        extracted["btts"] = {"Si": bs, "No": bn}
-    if isinstance(val.get("goles_ou"), dict) and val["goles_ou"]:
-        extracted["goles_ou"] = {k: (float(v[0]), float(v[1])) for k, v in val["goles_ou"].items() if len(v) == 2}
-    if isinstance(val.get("corners_ou"), dict) and val["corners_ou"]:
-        extracted["corners_ou"] = {k: (float(v[0]), float(v[1])) for k, v in val["corners_ou"].items() if len(v) == 2}
-    if isinstance(val.get("tarjetas_ou"), dict) and val["tarjetas_ou"]:
-        extracted["tarjetas_ou"] = {k: (float(v[0]), float(v[1])) for k, v in val["tarjetas_ou"].items() if len(v) == 2}
-
-    if extracted.get("1x2"):
-        # Validación aritmética obligatoria de Overround (PDF Paso C: 1.01 a 1.25)
-        o_vals = list(extracted["1x2"].values())
-        overround = sum(1.0 / v for v in o_vals if v > 1.0)
-        if not (1.01 <= overround <= 1.25):
-            return {
-                "ok": False,
-                "triunfobet_status": "OVERROUND_INVALIDO",
-                "triunfobet_detail": f"Overround 1X2 fuera de rango ({overround:.3f}; esperado 1.01–1.25). Cuotas descartadas: {extracted['1x2']}.",
-                "page_title": val.get("pageTitle"),
-            }
-        return {
-            "ok": True,
-            "odds": extracted,
-            "overround": round(overround, 4),
-            "triunfobet_status": "OK",
-            "triunfobet_detail": f"Cuotas reales extraídas de TriunfoBet (1X2: {extracted['1x2']['1']}/{extracted['1x2']['X']}/{extracted['1x2']['2']} · OV {overround:.3f}).",
-            "page_title": val.get("pageTitle"),
-            "cross_origin_iframes_count": val.get("crossOriginIframes", 0),
-        }
-
-    cands = [str(c) for c in (val.get("candidates") or []) if c]
-    if not val.get("clickedEvent") and cands:
-        return {
-            "ok": False,
-            "triunfobet_status": "REVISAR_MATCH",
-            "candidate_name": cands[0],
-            "triunfobet_detail": f"Coincidencia parcial/ambigua en TriunfoBet ('{cands[0]}'). Enlázalo en Excepciones con aliases.json.",
-            "page_title": val.get("pageTitle"),
-        }
-
-    if val.get("crossOriginIframes", 0) > 0:
-        detail = (
-            f"TriunfoBet usa {val['crossOriginIframes']} iframe(s) de otro dominio que impiden leer cuotas automáticamente. "
-            "Usa 'Cargar Cuotas TriunfoBet' en la ficha o sube captura."
-        )
-        status = "IFRAME_CROSS_ORIGIN"
-    elif not val.get("clickedEvent"):
-        detail = (
-            f"No se encontró '{home_team} vs {away_team}' en la búsqueda visible de TriunfoBet "
-            f"(título: '{val.get('pageTitle') or 'sin título'}'). Abre la sección Deportes o carga las cuotas manualmente."
-        )
-        status = "EVENTO_NO_ENCONTRADO"
-    elif val.get("loginWall"):
-        detail = "TriunfoBet mostró aviso de inicio de sesión. Inicia sesión en la ventana aislada."
-        status = "REQUIERE_LOGIN"
-    else:
-        detail = "Se abrió la página en TriunfoBet, pero no se detectó bloque 1X2 completo."
-        status = "CUOTAS_INCOMPLETAS"
-
-    return {
-        "ok": False,
-        "triunfobet_status": status,
-        "triunfobet_detail": detail,
-        "page_title": val.get("pageTitle"),
-        "cross_origin_iframes_count": val.get("crossOriginIframes", 0),
-    }
-
-
 def _stat_avg(stats_payload: Any, field: str, fallback: Optional[float] = None) -> Optional[float]:
     if not isinstance(stats_payload, dict):
         return fallback
@@ -1274,27 +800,6 @@ def _stat_avg(stats_payload: Any, field: str, fallback: Optional[float] = None) 
         return fallback
 
 
-def _extract_odds_fallback_probs(odds_payload: Any) -> Optional[Dict[str, float]]:
-    if not isinstance(odds_payload, dict):
-        return None
-    markets = odds_payload.get("markets") or []
-    m1x2 = next((m for m in markets if str(m.get("marketName") or "").lower() in ("full time", "1x2", "match winner")), None)
-    if not m1x2:
-        return None
-    choices = m1x2.get("choices") or []
-    raw: Dict[str, float] = {}
-    for ch in choices:
-        name = str(ch.get("name") or "").strip().upper()
-        dec = _frac_to_dec(ch.get("fractionalValue") or ch.get("initialFractionalValue"))
-        if dec and name in ("1", "X", "2"):
-            raw[name] = 1.0 / dec
-    if len(raw) == 3:
-        s = sum(raw.values())
-        if s > 0:
-            return {k: round(v / s, 4) for k, v in raw.items()}
-    return None
-
-
 def _parse_form_list(form_list: Any) -> Tuple[str, List[str]]:
     if not isinstance(form_list, list) or not form_list:
         return "0V-0E-0D", []
@@ -1309,11 +814,11 @@ def _parse_form_list(form_list: Any) -> Tuple[str, List[str]]:
 async def audit_match_sofascore_triunfobet_cdp(
     match_id: str,
     triunfobet_url: str = DEFAULT_TRIUNFOBET_URL,
-    reason_tag: str = "CDP SofaScore Pro + TriunfoBet",
+    reason_tag: str = "SofaScore PRO",
     apply_jitter: bool = False,
     total_events: int = 1,
 ) -> Tuple[Optional[Dict[str, Any]], Dict[str, Any]]:
-    """Orquesta extracción real desde SofaScore Pro IA + TriunfoBet usando 1 pestaña CDP reciclada."""
+    """Orquesta auditoría 100% SofaScore PRO (AI Insights + Odds + Lineups) en 1 pestaña reciclada."""
     raw = get_match_raw_input(match_id)
     if not raw:
         return None, {"ok": False, "error": "Partido no encontrado en base local."}
@@ -1335,9 +840,8 @@ async def audit_match_sofascore_triunfobet_cdp(
     }
 
     if apply_jitter:
-        await cdp_browser.apply_jitter(total_events=total_events)
+        await cdp_browser.apply_jitter(min_s=2.0, max_s=4.0, total_events=total_events)
 
-    # 1) Resolver evento en SofaScore
     resolved = await _resolve_sofascore_event_cdp(match_id, home_team, away_team, match_date)
     if resolved.get("antibot"):
         diagnostic["antibot"] = True
@@ -1345,327 +849,301 @@ async def audit_match_sofascore_triunfobet_cdp(
         diagnostic["triunfobet_detail"] = resolved.get("error") or "Reto anti-bot en SofaScore."
         return None, diagnostic
 
-    # 2) Extraer datos reales de SofaScore Pro
-    if resolved.get("ok"):
-        sofa_res = await extract_sofascore_match_cdp(
-            str(resolved["event_id"]),
-            slug=resolved.get("slug"),
-            custom_id=resolved.get("custom_id"),
-        )
-        if sofa_res.get("auth_required"):
-            diagnostic["auth_required"] = True
-            diagnostic["sofascore_status"] = "PAUSADO_AUTENTICACION"
-            diagnostic["triunfobet_detail"] = sofa_res.get("error") or "Inicia sesión en SofaScore PRO."
-            return None, diagnostic
-
-        if sofa_res.get("antibot"):
-            diagnostic["antibot"] = True
-            diagnostic["sofascore_status"] = "PAUSADO_ANTIBOT"
-            diagnostic["triunfobet_detail"] = sofa_res.get("error") or "Reto anti-bot en SofaScore."
-            return None, diagnostic
-
-        if sofa_res.get("timeout"):
-            diagnostic["sofascore_status"] = "TIMEOUT_CARGA"
-            diagnostic["triunfobet_detail"] = sofa_res.get("error") or "Timeout de carga en SofaScore."
-            detail = mark_match_reaudit(match_id, diagnostic["triunfobet_detail"], code="TIMEOUT_SOFASCORE")
-            return detail, diagnostic
-
-        if sofa_res.get("ok"):
-            sdata = sofa_res["data"]
-            ev = sdata.get("event") or {}
-            if ev.get("homeTeam", {}).get("id"):
-                raw.logo_local = f"https://img.sofascore.com/api/v1/team/{ev['homeTeam']['id']}/image"
-            if ev.get("awayTeam", {}).get("id"):
-                raw.logo_visita = f"https://img.sofascore.com/api/v1/team/{ev['awayTeam']['id']}/image"
-
-            # Estado y marcador si está disponible
-            st_raw = str((ev.get("status") or {}).get("type") or "").lower()
-            if st_raw == "finished":
-                raw.estado_partido = "FINALIZADO"
-            if ev.get("homeScore", {}).get("current") is not None and ev.get("awayScore", {}).get("current") is not None:
-                raw.marcador_final = f"{ev['homeScore']['current']}-{ev['awayScore']['current']}"
-
-            # Árbitro
-            ref = ev.get("referee") or {}
-            if ref.get("name"):
-                games = int(ref.get("games") or 0)
-                yc = float(ref.get("yellowCards") or 0.0)
-                rc = float(ref.get("redCards") or 0.0)
-                raw.contexto.arbitro = ArbitroInfo(
-                    nombre=str(ref["name"]),
-                    partidos_temporada=games,
-                    amarillas_promedio=round(yc / games, 2) if games > 0 else raw.contexto.arbitro.amarillas_promedio,
-                    rojas_promedio=round(rc / games, 2) if games > 0 else raw.contexto.arbitro.rojas_promedio,
-                )
-
-            # Alineaciones, bajas clave y jugadores clave con foto real
-            lu = sdata.get("lineups") or {}
-            home_lu = (lu.get("home") or {}).get("players") or []
-            away_lu = (lu.get("away") or {}).get("players") or []
-            if lu.get("confirmed") is True:
-                lu_estado = "CONFIRMADAS"
-            elif home_lu or away_lu:
-                lu_estado = "POSIBLES"
-            else:
-                lu_estado = "NO_DISPONIBLE"
-
-            tit_l = [str((p.get("player") or {}).get("name") or "") for p in home_lu if not p.get("substitute")][:11]
-            tit_v = [str((p.get("player") or {}).get("name") or "") for p in away_lu if not p.get("substitute")][:11]
-            bajas: List[BajaClave] = []
-            for side_key, team_name in (("home", home_team), ("away", away_team)):
-                for mp in (lu.get(side_key) or {}).get("missingPlayers") or []:
-                    pl_obj = mp.get("player") or {}
-                    p_name = str(pl_obj.get("name") or "").strip()
-                    if p_name:
-                        bajas.append(
-                            BajaClave(
-                                equipo=team_name,
-                                jugador=p_name,
-                                rol="ofensiva",
-                                motivo=str(mp.get("description") or mp.get("reason") or "Baja"),
-                                impacto_alto=True,
-                            )
-                        )
-            if bajas:
-                raw.contexto.bajas_clave = bajas
-
-            def _top_players(players_arr: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
-                out_p: List[Dict[str, Any]] = []
-                for entry in players_arr[:8]:
-                    if entry.get("substitute"):
-                        continue
-                    pl = entry.get("player") or {}
-                    pid = pl.get("id")
-                    pname = str(pl.get("name") or "").strip()
-                    if not pname:
-                        continue
-                    out_p.append(
-                        {
-                            "nombre": pname,
-                            "posicion": str(pl.get("position") or entry.get("position") or ""),
-                            "foto": f"https://img.sofascore.com/api/v1/player/{pid}/image" if pid else None,
-                            "goles": (entry.get("statistics") or {}).get("goals") or 0,
-                            "asistencias": (entry.get("statistics") or {}).get("goalAssist") or 0,
-                        }
-                    )
-                    if len(out_p) >= 4:
-                        break
-                return out_p
-
-            key_l = _top_players(home_lu)
-            key_v = _top_players(away_lu)
-            if key_l:
-                raw.sofascore_ia.jugadores_clave_local = key_l
-            if key_v:
-                raw.sofascore_ia.jugadores_clave_visita = key_v
-
-            raw.alineaciones = LineupSnapshot(
-                estado=lu_estado,  # type: ignore[arg-type]
-                titulares_local=[x for x in tit_l if x],
-                titulares_visita=[x for x in tit_v if x],
-                bajas_confirmadas=[b.jugador for b in bajas],
-            )
-
-            # Pregame form (tabla y rachas)
-            pg = sdata.get("pregame") or {}
-            home_pg = pg.get("homeTeam") or {}
-            away_pg = pg.get("awayTeam") or {}
-            tabla_rows: List[EquipoTabla] = []
-            if home_pg.get("position"):
-                tabla_rows.append(
-                    EquipoTabla(
-                        posicion=int(home_pg["position"]),
-                        equipo=home_team,
-                        pj=int(home_pg.get("matches") or 0),
-                        dif=0,
-                        pts=int(home_pg.get("value") or 0),
-                    )
-                )
-            if away_pg.get("position"):
-                tabla_rows.append(
-                    EquipoTabla(
-                        posicion=int(away_pg["position"]),
-                        equipo=away_team,
-                        pj=int(away_pg.get("matches") or 0),
-                        dif=0,
-                        pts=int(away_pg.get("value") or 0),
-                    )
-                )
-            if tabla_rows:
-                raw.contexto.tabla = sorted(tabla_rows, key=lambda r: r.posicion)
-            if home_pg.get("form"):
-                u10, u5 = _parse_form_list(home_pg["form"])
-                raw.contexto.racha_local = RachaResumen(ultimos_10=u10, detalle_ultimos_5=u5)  # type: ignore[arg-type]
-            if away_pg.get("form"):
-                u10, u5 = _parse_form_list(away_pg["form"])
-                raw.contexto.racha_visita = RachaResumen(ultimos_10=u10, detalle_ultimos_5=u5)  # type: ignore[arg-type]
-
-            # H2H
-            h2h_events = (sdata.get("h2h") or {}).get("events") or []
-            h2h_parsed: List[H2HEntry] = []
-            for he in h2h_events[:8]:
-                ts = he.get("startTimestamp")
-                hs = (he.get("homeScore") or {}).get("current")
-                as_ = (he.get("awayScore") or {}).get("current")
-                if hs is None or as_ is None:
-                    continue
-                d_obj = dt.datetime.fromtimestamp(int(ts)).date() if ts else None
-                h2h_parsed.append(
-                    H2HEntry(
-                        fecha=d_obj.isoformat() if d_obj else "",
-                        anio=d_obj.year if d_obj else None,
-                        local=str((he.get("homeTeam") or {}).get("name") or ""),
-                        visitante=str((he.get("awayTeam") or {}).get("name") or ""),
-                        marcador=f"{hs}-{as_}",
-                    )
-                )
-            if h2h_parsed:
-                raw.contexto.h2h = h2h_parsed
-
-            # Estadísticas reales de temporada
-            hs_data = sdata.get("homeStats")
-            as_data = sdata.get("awayStats")
-            gs = raw.stats.global_stats
-            gf_l = _stat_avg(hs_data, "goalsScored", gs.gf_local)
-            gc_l = _stat_avg(hs_data, "goalsConceded", gs.gc_local)
-            gf_v = _stat_avg(as_data, "goalsScored", gs.gf_visita)
-            gc_v = _stat_avg(as_data, "goalsConceded", gs.gc_visita)
-            if gf_l is not None:
-                gs.gf_local = gf_l
-            if gc_l is not None:
-                gs.gc_local = gc_l
-            if gf_v is not None:
-                gs.gf_visita = gf_v
-            if gc_v is not None:
-                gs.gc_visita = gc_v
-            gs.corners_local = _stat_avg(hs_data, "corners", gs.corners_local)
-            gs.corners_visita = _stat_avg(as_data, "corners", gs.corners_visita)
-            gs.tarjetas_local = _stat_avg(hs_data, "yellowCards", gs.tarjetas_local)
-            gs.tarjetas_visita = _stat_avg(as_data, "yellowCards", gs.tarjetas_visita)
-
-            comp_rows: List[SeasonStatRow] = []
-            for label, field, unit in (
-                ("Goles por partido", "goalsScored", ""),
-                ("Goles recibidos", "goalsConceded", ""),
-                ("Disparos por partido", "shots", ""),
-                ("Tiros a puerta", "shotsOnTarget", ""),
-                ("Tiros de esquina", "corners", ""),
-                ("Tarjetas amarillas", "yellowCards", ""),
-            ):
-                vl = _stat_avg(hs_data, field)
-                vv = _stat_avg(as_data, field)
-                if vl is not None and vv is not None:
-                    comp_rows.append(SeasonStatRow(metric=label, local=vl, visita=vv, unit=unit))
-            if isinstance(hs_data, dict) and isinstance(as_data, dict):
-                pl_pos = (hs_data.get("statistics") or {}).get("averageBallPossession")
-                pv_pos = (as_data.get("statistics") or {}).get("averageBallPossession")
-                if pl_pos is not None and pv_pos is not None:
-                    comp_rows.append(
-                        SeasonStatRow(
-                            metric="Posesión de pelota",
-                            local=round(float(pl_pos), 1),
-                            visita=round(float(pv_pos), 1),
-                            unit="%",
-                        )
-                    )
-            if comp_rows:
-                gs.comparativa = comp_rows
-
-            # IA Pro parseada desde el DOM
-            parsed_ai = sdata.get("parsed_ai") or {}
-            if parsed_ai.get("prob_1x2"):
-                raw.sofascore_ia.prob_1x2 = parsed_ai["prob_1x2"]
-                diagnostic["sofascore_ai_found"] = True
-            else:
-                # Fallback a no-vig de odds SofaScore
-                fb_probs = _extract_odds_fallback_probs(sdata.get("odds"))
-                if fb_probs:
-                    raw.sofascore_ia.prob_1x2 = fb_probs
-
-            if parsed_ai.get("btts_ia"):
-                raw.sofascore_ia.btts_ia = BttsIA(**parsed_ai["btts_ia"])
-            if parsed_ai.get("goles_prob"):
-                raw.sofascore_ia.goles_prob = {
-                    **raw.sofascore_ia.goles_prob,
-                    **parsed_ai["goles_prob"],
-                }
-            if parsed_ai.get("estimados_ia"):
-                raw.sofascore_ia.estimados_ia = EstimadosIA(
-                    tarjetas_amarillas=parsed_ai["estimados_ia"].get("tarjetas_amarillas", raw.sofascore_ia.estimados_ia.tarjetas_amarillas),
-                    corners_totales=parsed_ai["estimados_ia"].get("corners_totales", raw.sofascore_ia.estimados_ia.corners_totales),
-                )
-            if parsed_ai.get("resumen_ia"):
-                raw.sofascore_ia.resumen_ia = parsed_ai["resumen_ia"]
-            elif not diagnostic["sofascore_ai_found"]:
-                raw.sofascore_ia.resumen_ia = (
-                    "Datos reales extraídos desde tu sesión de SofaScore (sin bloque 'Análisis con IA' visible en este partido; "
-                    "probabilidades derivadas de mercado/estadísticas)."
-                )
-            diagnostic["sofascore_status"] = "OK_PRO_IA" if diagnostic["sofascore_ai_found"] else "OK_API_SIN_TAB_IA"
-        else:
-            diagnostic["sofascore_status"] = "ERROR"
-    else:
-        diagnostic["sofascore_status"] = "NO_ENCONTRADO"
-
-    # 3) Extraer cuotas reales de TriunfoBet en la misma pestaña reciclada (4 capas + overround)
-    tb_res = await extract_triunfobet_odds_cdp(
-        home_team,
-        away_team,
-        triunfobet_url=triunfobet_url,
-        kickoff=raw.fecha_hora,
-        league=raw.liga,
-    )
-    tb_status = tb_res.get("triunfobet_status") or "ERROR"
-    diagnostic["triunfobet_status"] = tb_status
-    diagnostic["triunfobet_detail"] = tb_res.get("triunfobet_detail") or ""
-    if tb_res.get("antibot"):
-        diagnostic["antibot"] = True
-        return None, diagnostic
-
-    force_match_status: Optional[str] = None
     override_audit_status: Optional[str] = None
     override_calidad: Optional[str] = None
     override_match_detail: Optional[str] = None
 
-    if tb_res.get("ok") and tb_res.get("odds"):
-        odds_new = tb_res["odds"]
-        raw.triunfobet.fuente = "Triunfobet"
-        if odds_new.get("1x2"):
-            raw.triunfobet.odds_1x2 = odds_new["1x2"]
-        if odds_new.get("doble_oportunidad"):
-            raw.triunfobet.doble_oportunidad = odds_new["doble_oportunidad"]
-        if odds_new.get("btts"):
-            raw.triunfobet.btts = odds_new["btts"]
-        if odds_new.get("goles_ou"):
-            raw.triunfobet.goles_ou = odds_new["goles_ou"]
-        if odds_new.get("corners_ou"):
-            raw.triunfobet.corners_ou = odds_new["corners_ou"]
-        if odds_new.get("tarjetas_ou"):
-            raw.triunfobet.tarjetas_ou = odds_new["tarjetas_ou"]
-        # Regla anti-silencio: si TriunfoBet cargó OK pero faltó AI match forecast en SofaScore, marcar REAUDITAR
-        if not diagnostic.get("sofascore_ai_found"):
-            override_audit_status = "REAUDITAR"
-            override_calidad = "REAUDITAR"
-            override_match_detail = "[SIN_IA_SOFASCORE] No se renderizó AI match forecast / Full-time win probability en SofaScore tras 20s."
-    elif tb_status == "REVISAR_MATCH":
-        force_match_status = "REVISAR_MATCH"
-        raw.operator_match_name = tb_res.get("candidate_name") or raw.operator_match_name
-        override_audit_status = "REVISAR"
-        override_match_detail = diagnostic["triunfobet_detail"]
-    else:
-        # Regla anti-silencio: cualquier fallo de cuotas críticas en TriunfoBet se marca REAUDITAR con el motivo exacto
-        has_manual_tb = (
-            str(raw.triunfobet.fuente or "").lower() == "triunfobet"
-            and len(raw.triunfobet.odds_1x2 or {}) == 3
+    if not resolved.get("ok"):
+        diagnostic["sofascore_status"] = "NO_ENCONTRADO"
+        diagnostic["triunfobet_status"] = "NO_ENCONTRADO"
+        diagnostic["triunfobet_detail"] = resolved.get("error") or "Evento no encontrado en SofaScore."
+        detail = mark_match_reaudit(match_id, diagnostic["triunfobet_detail"], code="NO_ENCONTRADO")
+        return detail, diagnostic
+
+    sofa_res = await extract_sofascore_match_cdp(
+        str(resolved["event_id"]),
+        slug=resolved.get("slug"),
+        custom_id=resolved.get("custom_id"),
+    )
+    if sofa_res.get("auth_required"):
+        diagnostic["auth_required"] = True
+        diagnostic["sofascore_status"] = "PAUSADO_AUTENTICACION"
+        diagnostic["triunfobet_detail"] = sofa_res.get("error") or "Inicia sesión en SofaScore PRO."
+        return None, diagnostic
+    if sofa_res.get("antibot"):
+        diagnostic["antibot"] = True
+        diagnostic["sofascore_status"] = "PAUSADO_ANTIBOT"
+        diagnostic["triunfobet_detail"] = sofa_res.get("error") or "Reto anti-bot en SofaScore."
+        return None, diagnostic
+    if sofa_res.get("timeout"):
+        diagnostic["sofascore_status"] = "TIMEOUT_CARGA"
+        diagnostic["triunfobet_detail"] = sofa_res.get("error") or "Timeout cargando ficha en SofaScore."
+        detail = mark_match_reaudit(match_id, diagnostic["triunfobet_detail"], code="TIMEOUT_SOFASCORE")
+        return detail, diagnostic
+    if not sofa_res.get("ok"):
+        diagnostic["sofascore_status"] = "ERROR"
+        diagnostic["triunfobet_detail"] = sofa_res.get("error") or "Error leyendo SofaScore."
+        detail = mark_match_reaudit(match_id, diagnostic["triunfobet_detail"], code="ERROR_SOFASCORE")
+        return detail, diagnostic
+
+    sdata = sofa_res["data"]
+    ev = sdata.get("event") or {}
+    if ev.get("homeTeam", {}).get("id"):
+        raw.logo_local = f"https://img.sofascore.com/api/v1/team/{ev['homeTeam']['id']}/image"
+    if ev.get("awayTeam", {}).get("id"):
+        raw.logo_visita = f"https://img.sofascore.com/api/v1/team/{ev['awayTeam']['id']}/image"
+
+    st_raw = str((ev.get("status") or {}).get("type") or "").lower()
+    if st_raw == "finished":
+        raw.estado_partido = "FINALIZADO"
+    if ev.get("homeScore", {}).get("current") is not None and ev.get("awayScore", {}).get("current") is not None:
+        raw.marcador_final = f"{ev['homeScore']['current']}-{ev['awayScore']['current']}"
+
+    ref = ev.get("referee") or {}
+    if ref.get("name"):
+        games = int(ref.get("games") or 0)
+        yc = float(ref.get("yellowCards") or 0.0)
+        rc = float(ref.get("redCards") or 0.0)
+        raw.contexto.arbitro = ArbitroInfo(
+            nombre=str(ref["name"]),
+            partidos_temporada=games,
+            amarillas_promedio=round(yc / games, 2) if games > 0 else raw.contexto.arbitro.amarillas_promedio,
+            rojas_promedio=round(rc / games, 2) if games > 0 else raw.contexto.arbitro.rojas_promedio,
         )
-        if not has_manual_tb:
+
+    lu = sdata.get("lineups") or {}
+    home_lu = (lu.get("home") or {}).get("players") or []
+    away_lu = (lu.get("away") or {}).get("players") or []
+    dom_lu = str(sdata.get("lineupDomStatus") or "")
+    if lu.get("confirmed") is True or dom_lu == "CONFIRMADAS":
+        lu_estado = "CONFIRMADAS"
+    elif home_lu or away_lu or dom_lu == "POSIBLES":
+        lu_estado = "POSIBLES"
+    else:
+        lu_estado = "NO_DISPONIBLE"
+
+    tit_l = [str((p.get("player") or {}).get("name") or "") for p in home_lu if not p.get("substitute")][:11]
+    tit_v = [str((p.get("player") or {}).get("name") or "") for p in away_lu if not p.get("substitute")][:11]
+    bajas: List[BajaClave] = []
+    for side_key, team_name in (("home", home_team), ("away", away_team)):
+        for mp in (lu.get(side_key) or {}).get("missingPlayers") or []:
+            pl_obj = mp.get("player") or {}
+            p_name = str(pl_obj.get("name") or "").strip()
+            if p_name:
+                bajas.append(
+                    BajaClave(
+                        equipo=team_name,
+                        jugador=p_name,
+                        rol="ofensiva",
+                        motivo=str(mp.get("description") or mp.get("reason") or "Baja"),
+                        impacto_alto=True,
+                    )
+                )
+    if bajas:
+        raw.contexto.bajas_clave = bajas
+
+    def _top_players(players_arr: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+        out_p: List[Dict[str, Any]] = []
+        for entry in players_arr[:8]:
+            if entry.get("substitute"):
+                continue
+            pl = entry.get("player") or {}
+            pid = pl.get("id")
+            pname = str(pl.get("name") or "").strip()
+            if not pname:
+                continue
+            out_p.append(
+                {
+                    "nombre": pname,
+                    "posicion": str(pl.get("position") or entry.get("position") or ""),
+                    "foto": f"https://img.sofascore.com/api/v1/player/{pid}/image" if pid else None,
+                    "goles": (entry.get("statistics") or {}).get("goals") or 0,
+                    "asistencias": (entry.get("statistics") or {}).get("goalAssist") or 0,
+                }
+            )
+            if len(out_p) >= 4:
+                break
+        return out_p
+
+    key_l = _top_players(home_lu)
+    key_v = _top_players(away_lu)
+    if key_l:
+        raw.sofascore_ia.jugadores_clave_local = key_l
+    if key_v:
+        raw.sofascore_ia.jugadores_clave_visita = key_v
+
+    raw.alineaciones = LineupSnapshot(
+        estado=lu_estado,  # type: ignore[arg-type]
+        titulares_local=[x for x in tit_l if x],
+        titulares_visita=[x for x in tit_v if x],
+        bajas_confirmadas=[b.jugador for b in bajas],
+    )
+
+    pg = sdata.get("pregame") or {}
+    home_pg = pg.get("homeTeam") or {}
+    away_pg = pg.get("awayTeam") or {}
+    tabla_rows: List[EquipoTabla] = []
+    if home_pg.get("position"):
+        tabla_rows.append(
+            EquipoTabla(
+                posicion=int(home_pg["position"]),
+                equipo=home_team,
+                pj=int(home_pg.get("matches") or 0),
+                dif=0,
+                pts=int(home_pg.get("value") or 0),
+            )
+        )
+    if away_pg.get("position"):
+        tabla_rows.append(
+            EquipoTabla(
+                posicion=int(away_pg["position"]),
+                equipo=away_team,
+                pj=int(away_pg.get("matches") or 0),
+                dif=0,
+                pts=int(away_pg.get("value") or 0),
+            )
+        )
+    if tabla_rows:
+        raw.contexto.tabla = sorted(tabla_rows, key=lambda r: r.posicion)
+    if home_pg.get("form"):
+        u10, u5 = _parse_form_list(home_pg["form"])
+        raw.contexto.racha_local = RachaResumen(ultimos_10=u10, detalle_ultimos_5=u5)  # type: ignore[arg-type]
+    if away_pg.get("form"):
+        u10, u5 = _parse_form_list(away_pg["form"])
+        raw.contexto.racha_visita = RachaResumen(ultimos_10=u10, detalle_ultimos_5=u5)  # type: ignore[arg-type]
+
+    h2h_events = (sdata.get("h2h") or {}).get("events") or []
+    h2h_parsed: List[H2HEntry] = []
+    for he in h2h_events[:8]:
+        ts = he.get("startTimestamp")
+        hs = (he.get("homeScore") or {}).get("current")
+        as_ = (he.get("awayScore") or {}).get("current")
+        if hs is None or as_ is None:
+            continue
+        d_obj = dt.datetime.fromtimestamp(int(ts)).date() if ts else None
+        h2h_parsed.append(
+            H2HEntry(
+                fecha=d_obj.isoformat() if d_obj else "",
+                anio=d_obj.year if d_obj else None,
+                local=str((he.get("homeTeam") or {}).get("name") or ""),
+                visitante=str((he.get("awayTeam") or {}).get("name") or ""),
+                marcador=f"{hs}-{as_}",
+            )
+        )
+    if h2h_parsed:
+        raw.contexto.h2h = h2h_parsed
+
+    hs_data = sdata.get("homeStats")
+    as_data = sdata.get("awayStats")
+    gs = raw.stats.global_stats
+    for field, attr in (
+        ("goalsScored", "gf_local"),
+        ("goalsConceded", "gc_local"),
+    ):
+        v = _stat_avg(hs_data, field)
+        if v is not None:
+            setattr(gs, attr, v)
+    for field, attr in (
+        ("goalsScored", "gf_visita"),
+        ("goalsConceded", "gc_visita"),
+    ):
+        v = _stat_avg(as_data, field)
+        if v is not None:
+            setattr(gs, attr, v)
+    gs.corners_local = _stat_avg(hs_data, "corners", gs.corners_local)
+    gs.corners_visita = _stat_avg(as_data, "corners", gs.corners_visita)
+    gs.tarjetas_local = _stat_avg(hs_data, "yellowCards", gs.tarjetas_local)
+    gs.tarjetas_visita = _stat_avg(as_data, "yellowCards", gs.tarjetas_visita)
+
+    comp_rows: List[SeasonStatRow] = []
+    for label, field, unit in (
+        ("Goles por partido", "goalsScored", ""),
+        ("Goles recibidos", "goalsConceded", ""),
+        ("Disparos por partido", "shots", ""),
+        ("Tiros a puerta", "shotsOnTarget", ""),
+        ("Tiros de esquina", "corners", ""),
+        ("Tarjetas amarillas", "yellowCards", ""),
+    ):
+        vl = _stat_avg(hs_data, field)
+        vv = _stat_avg(as_data, field)
+        if vl is not None and vv is not None:
+            comp_rows.append(SeasonStatRow(metric=label, local=vl, visita=vv, unit=unit))
+    if isinstance(hs_data, dict) and isinstance(as_data, dict):
+        pl_pos = (hs_data.get("statistics") or {}).get("averageBallPossession")
+        pv_pos = (as_data.get("statistics") or {}).get("averageBallPossession")
+        if pl_pos is not None and pv_pos is not None:
+            comp_rows.append(
+                SeasonStatRow(
+                    metric="Posesión de pelota",
+                    local=round(float(pl_pos), 1),
+                    visita=round(float(pv_pos), 1),
+                    unit="%",
+                )
+            )
+    if comp_rows:
+        gs.comparativa = comp_rows
+
+    # Extracción de AI Insights
+    parsed_ai = sdata.get("parsed_ai") or {}
+    if parsed_ai.get("prob_1x2"):
+        raw.sofascore_ia.prob_1x2 = parsed_ai["prob_1x2"]
+        diagnostic["sofascore_ai_found"] = True
+        diagnostic["sofascore_status"] = "OK_PRO_IA"
+    else:
+        diagnostic["sofascore_status"] = "SIN_IA_SOFASCORE"
+    if parsed_ai.get("btts_ia"):
+        raw.sofascore_ia.btts_ia = BttsIA(**parsed_ai["btts_ia"])
+    if parsed_ai.get("goles_prob"):
+        raw.sofascore_ia.goles_prob = {
+            **raw.sofascore_ia.goles_prob,
+            **parsed_ai["goles_prob"],
+        }
+    if parsed_ai.get("estimados_ia"):
+        raw.sofascore_ia.estimados_ia = EstimadosIA(
+            tarjetas_amarillas=parsed_ai["estimados_ia"].get("tarjetas_amarillas", raw.sofascore_ia.estimados_ia.tarjetas_amarillas),
+            corners_totales=parsed_ai["estimados_ia"].get("corners_totales", raw.sofascore_ia.estimados_ia.corners_totales),
+        )
+    if parsed_ai.get("resumen_ia"):
+        raw.sofascore_ia.resumen_ia = parsed_ai["resumen_ia"]
+
+    # Extracción de cuotas 100% desde SofaScore PRO Odds (sin TriunfoBet)
+    odds_extracted = _extract_sofascore_all_odds(sdata.get("odds"), str(sdata.get("domOddsText") or ""))
+    if odds_extracted.get("1x2"):
+        o1x2 = odds_extracted["1x2"]
+        ov = sum(1.0 / v for v in o1x2.values() if v > 1.0)
+        if 1.01 <= ov <= 1.25:
+            raw.triunfobet.fuente = "SofaScore PRO"
+            raw.triunfobet.odds_1x2 = o1x2
+            if odds_extracted.get("doble_oportunidad"):
+                raw.triunfobet.doble_oportunidad = odds_extracted["doble_oportunidad"]
+            if odds_extracted.get("btts"):
+                raw.triunfobet.btts = odds_extracted["btts"]
+            if odds_extracted.get("goles_ou"):
+                raw.triunfobet.goles_ou = odds_extracted["goles_ou"]
+            if odds_extracted.get("corners_ou"):
+                raw.triunfobet.corners_ou = odds_extracted["corners_ou"]
+            if odds_extracted.get("tarjetas_ou"):
+                raw.triunfobet.tarjetas_ou = odds_extracted["tarjetas_ou"]
+            diagnostic["triunfobet_status"] = "OK"
+            diagnostic["triunfobet_detail"] = f"Cuotas SofaScore PRO (1X2: {o1x2['1']}/{o1x2['X']}/{o1x2['2']} · OV {ov:.3f})."
+        else:
+            diagnostic["triunfobet_status"] = "OVERROUND_INVALIDO"
+            diagnostic["triunfobet_detail"] = f"Overround 1X2 fuera de rango ({ov:.3f}; esperado 1.01–1.25)."
             override_audit_status = "REAUDITAR"
             override_calidad = "REAUDITAR"
-            override_match_detail = f"[{tb_status}] {diagnostic['triunfobet_detail'] or 'No se obtuvieron cuotas de TriunfoBet tras 75s.'}"
-        elif not diagnostic.get("sofascore_ai_found"):
-            override_audit_status = "REAUDITAR"
-            override_calidad = "REAUDITAR"
-            override_match_detail = "[SIN_IA_SOFASCORE] No se renderizó AI match forecast en SofaScore tras 20s."
+            override_match_detail = f"[OVERROUND_INVALIDO] {diagnostic['triunfobet_detail']}"
+    else:
+        diagnostic["triunfobet_status"] = "SIN_CUOTAS_SOFASCORE"
+        diagnostic["triunfobet_detail"] = "No se detectaron cuotas 1X2 en SofaScore Odds."
+        override_audit_status = "REAUDITAR"
+        override_calidad = "REAUDITAR"
+        override_match_detail = "[SIN_CUOTAS_SOFASCORE] No se obtuvieron cuotas 1X2 de referencia en SofaScore Odds."
+
+    # Regla anti-silencio: si faltó AI match forecast, marcar REAUDITAR con el motivo exacto
+    if not diagnostic["sofascore_ai_found"] and override_audit_status != "REAUDITAR":
+        override_audit_status = "REAUDITAR"
+        override_calidad = "REAUDITAR"
+        override_match_detail = "[SIN_IA_SOFASCORE] No se renderizó AI match forecast / Full-time win probability en SofaScore tras 20s."
 
     short_months = ["ene", "feb", "mar", "abr", "may", "jun", "jul", "ago", "sep", "oct", "nov", "dic"]
     now = dt.datetime.now()
@@ -1674,7 +1152,7 @@ async def audit_match_sofascore_triunfobet_cdp(
         raw,
         match_id=match_id,
         pass_label=f"{reason_tag} · {date_tag}",
-        force_match_status=force_match_status,
+        force_match_status="MATCH_CONFIRMADO",
         override_audit_status=override_audit_status,
         override_calidad=override_calidad,
         override_match_detail=override_match_detail,
@@ -1683,7 +1161,7 @@ async def audit_match_sofascore_triunfobet_cdp(
 
 
 async def fetch_settlement_stats_cdp(date_str: str) -> Dict[str, Any]:
-    """Sección 3.5: Liquidación desde SofaScore en la pestaña única reciclada solo para PENDIENTE_CIERRE con pick."""
+    """Liquidación desde SofaScore en la pestaña única reciclada solo para PENDIENTE_CIERRE con pick."""
     matches = list_matches_by_date(date_str)
     targets = [
         m

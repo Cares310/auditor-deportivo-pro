@@ -435,7 +435,7 @@ def auditar_partido(m: MatchInput) -> Dict[str, Any]:
     # 6. Reglas de Etiquetado de Calidad (PDF 1 §5 + PDF 2 §6.3)
     bajas_criticas = m.bajas_criticas_en_favorito
     clima_adverso = m.clima_adverso or m.clima.adverso
-    fuente_real_tb = tb.fuente.strip().lower() == "triunfobet"
+    fuente_valida = tb.fuente.strip().lower() in ("sofascore pro", "sofascore odds", "sofascore", "triunfobet")
 
     divergencia_modelos = False
     if mejor_pick:
@@ -450,11 +450,11 @@ def auditar_partido(m: MatchInput) -> Dict[str, Any]:
     if not cuotas_1x2_completa or alerta_overround_anomalo:
         calidad = "REVISAR"
         razon = "Cuotas 1X2 incompletas o overround fuera del rango razonable (1.01–1.25)."
-    elif not fuente_real_tb or alerta_ia:
+    elif not fuente_valida or alerta_ia:
         calidad = "SIN PICK"
         razon = (
-            f"Fuente no verificada como Triunfobet ({tb.fuente})."
-            if not fuente_real_tb
+            f"Fuente de cuotas no verificada ({tb.fuente})."
+            if not fuente_valida
             else f"Inconsistencia aritmética en probabilidades IA (suma = {suma_ia:.3f})."
         )
     elif mejor_pick is None:
@@ -572,8 +572,8 @@ def auditar_partido(m: MatchInput) -> Dict[str, Any]:
         coherencia_alertas.append(f"Suma de probabilidades IA 1X2 = {suma_ia*100:.1f}% (desvío > 1.5%).")
     if alerta_overround_anomalo:
         coherencia_alertas.append(f"Suma implícita 1X2 anómala = {imp_1x2:.4f} (fuera de 1.01–1.25).")
-    if not fuente_real_tb:
-        coherencia_alertas.append(f"Cuotas provenientes de '{tb.fuente}', no verificadas en Triunfobet.")
+    if not fuente_valida:
+        coherencia_alertas.append(f"Cuotas provenientes de '{tb.fuente}', no verificadas en SofaScore PRO.")
     if divergencia_modelos:
         coherencia_alertas.append("Divergencia detectada entre Poisson Global, Poisson Sede y/o SofaScore IA.")
     if bb_info["activo"] and bb_info["veto"]:
@@ -590,7 +590,7 @@ def auditar_partido(m: MatchInput) -> Dict[str, Any]:
             "league_tag": m.league_tag,
             "fecha_hora": m.fecha_hora,
             "fuente_cuotas": tb.fuente,
-            "fuente_autenticada": fuente_real_tb,
+            "fuente_autenticada": fuente_valida,
             "cuotas_1x2_completas": cuotas_1x2_completa,
             "clima": m.clima.model_dump(),
             "estado_alineacion": m.alineaciones.estado,

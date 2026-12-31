@@ -353,7 +353,7 @@ async def audit_all_action(payload: BatchAuditRequest) -> Dict[str, Any]:
     ai_ok = sum(1 for d in diagnostics if d.get("sofascore_ai_found"))
     extra = ""
     if diagnostics:
-        extra = f" | CDP: {ai_ok} con IA Pro, {tb_ok} con cuotas TriunfoBet."
+        extra = f" | SofaScore PRO: {ai_ok} con IA Pro, {tb_ok} con cuotas válidas."
         if tb_ok == 0:
             first_msg = next((d.get("triunfobet_detail") for d in diagnostics if d.get("triunfobet_detail")), "")
             if first_msg:
@@ -491,15 +491,13 @@ async def system_sessions() -> Dict[str, Any]:
 
 @app.post("/api/system/open-browser")
 async def open_browser_manual() -> Dict[str, Any]:
-    current = get_settings()
-    tb_url = str(current.get("triunfobet_url") or "https://triunfobet.com/altenar#/sport/66")
-    res = await cdp_browser.open_visible_session(["https://www.sofascore.com/", tb_url])
+    res = await cdp_browser.open_visible_session(["https://www.sofascore.com/"])
     if res.get("ok"):
         save_settings({"data_source_mode": "cdp_sofascore_triunfobet"})
         res["data_source_mode"] = "cdp_sofascore_triunfobet"
         res["message"] = (
-            "Ventana aislada abierta y modo 'SofaScore Pro + TriunfoBet (CDP)' activado automáticamente. "
-            "Cuando termines de iniciar sesión, pulsa 'Calendario' y luego 'Auditar todos' o 'Re-auditar'."
+            "Ventana aislada abierta en SofaScore PRO y modo 100% SofaScore PRO activado. "
+            "Cuando termines de iniciar sesión, pulsa 'Calendario / Agenda'."
         )
     return res
 
