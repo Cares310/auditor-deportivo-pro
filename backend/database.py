@@ -105,6 +105,9 @@ def init_db() -> None:
         cols = [r["name"] for r in conn.execute("PRAGMA table_info(matches)").fetchall()]
         if "radar_signals_json" not in cols:
             conn.execute("ALTER TABLE matches ADD COLUMN radar_signals_json TEXT")
+        for media_col in ("logo_local", "logo_visita", "logo_liga"):
+            if media_col not in cols:
+                conn.execute(f"ALTER TABLE matches ADD COLUMN {media_col} TEXT")
         conn.commit()
     finally:
         conn.close()
@@ -382,6 +385,9 @@ def save_audit_pass(
                     corners_finales = COALESCE(?, corners_finales),
                     tarjetas_finales = COALESCE(?, tarjetas_finales),
                     latest_pass_id = ?, latest_report_json = ?, latest_input_json = ?,
+                    logo_local = COALESCE(?, logo_local),
+                    logo_visita = COALESCE(?, logo_visita),
+                    logo_liga = COALESCE(?, logo_liga),
                     updated_at = ?
                 WHERE id = ?
                 """,
@@ -398,6 +404,7 @@ def save_audit_pass(
                     m.marcador_final, m.corners_finales, m.tarjetas_finales,
                     pass_id, json.dumps(report, ensure_ascii=False),
                     json.dumps(m.model_dump(by_alias=True), ensure_ascii=False),
+                    m.logo_local, m.logo_visita, m.logo_liga,
                     now_iso, mid,
                 ),
             )
@@ -412,8 +419,9 @@ def save_audit_pass(
                     cambio_detectado, cambio_motivo,
                     cuota_inicial, cuota_actual, estado_liquidacion,
                     marcador_final, corners_finales, tarjetas_finales,
-                    latest_pass_id, latest_report_json, latest_input_json, updated_at
-                ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+                    latest_pass_id, latest_report_json, latest_input_json,
+                    logo_local, logo_visita, logo_liga, updated_at
+                ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
                 """,
                 (
                     mid, match_date, m.fecha_hora, kickoff_hhmm, m.liga, m.league_tag,
@@ -425,7 +433,7 @@ def save_audit_pass(
                     m.marcador_final, m.corners_finales, m.tarjetas_finales,
                     pass_id, json.dumps(report, ensure_ascii=False),
                     json.dumps(m.model_dump(by_alias=True), ensure_ascii=False),
-                    now_iso,
+                    m.logo_local, m.logo_visita, m.logo_liga, now_iso,
                 ),
             )
 

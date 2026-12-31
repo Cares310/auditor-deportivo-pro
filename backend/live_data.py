@@ -142,10 +142,51 @@ def _event_state(comp: Dict[str, Any]) -> str:
     return "PENDIENTE"
 
 
+async def fetch_key_players_for_team(
+    client: httpx.AsyncClient, espn_slug: str, team_id: str, limit: int = 4
+) -> List[Dict[str, Any]]:
+    """Obtiene hasta 4 jugadores clave con foto (priorizando delanteros y mediocampistas)."""
+    if not team_id:
+        return []
+    url = f"https://site.api.espn.com/apis/site/v2/sports/soccer/{espn_slug}/teams/{team_id}/roster"
+    try:
+        resp = await client.get(url)
+        if resp.status_code != 200:
+            return []
+        athletes = resp.json().get("athletes") or []
+    except Exception:
+        return []
+
+    def _score(a: Dict[str, Any]) -> Tuple[int, int]:
+        pos = str(((a.get("position") or {}).get("abbreviation") or "")).upper()
+        has_pic = 0 if ((a.get("headshot") or {}).get("href")) else 1
+        pos_rank = {"F": 0, "FW": 0, "ST": 0, "M": 1, "MF": 1, "D": 2, "DF": 2, "G": 3, "GK": 3}.get(pos, 2)
+        return (has_pic, pos_rank)
+
+    ranked = sorted(athletes, key=_score)
+    out: List[Dict[str, Any]] = []
+    for a in ranked[:limit]:
+        name = str(a.get("displayName") or "").strip()
+        if not name:
+            continue
+        out.append(
+            {
+                "nombre": name,
+                "posicion": str(((a.get("position") or {}).get("abbreviation") or "")).upper() or "—",
+                "dorsal": str(a.get("jersey") or ""),
+                "foto": ((a.get("headshot") or {}).get("href")) or None,
+            }
+        )
+    return out
+
+
 def _build_match_input_from_espn(
     ev: Dict[str, Any],
     lg: Dict[str, str],
     standings: Dict[str, Dict[str, Any]],
+    league_logo: Optional[str] = None,
+    players_home: Optional[List[Dict[str, Any]]] = None,
+    players_away: Optional[List[Dict[str, Any]]] = None,
 ) -> Optional[MatchInput]:
     comps = ev.get("competitions") or []
     if not comps:
@@ -157,8 +198,14 @@ def _build_match_input_from_espn(
     if not home_c or not away_c:
         return None
 
-    home_name = ((home_c.get("team") or {}).get("displayName") or "").strip()
-    away_name = ((away_c.get("team") or {}).get("displayName") or "").strip()
+    home_team = home_c.get("team") or {}
+    away_team = away_c.get("team") or {}
+    home_name = (home_team.get("displayName") or "").strip()
+    away_name = (away_team.get("displayName") or "").strip()
+    logo_local = home_team.get("logo") or None
+    logo_visita = away_team.get("logo") or None
+    team_id_local = str(home_team.get("id") or "") or None
+    team_id_visita = str(away_team.get("id") or "") or None
     if not home_name or not away_name:
         return None
 
@@ -243,6 +290,11 @@ def _build_match_input_from_espn(
         partido=f"{home_name} vs. {away_name}",
         equipo_local=home_name,
         equipo_visita=away_name,
+        logo_local=logo_local,
+        logo_visita=logo_visita,
+        logo_liga=league_logo,
+        team_id_local=team_id_local,
+        team_id_visita=team_id_visita,
         operator_match_name=f"{home_name} vs {away_name}",
         liga=lg["name"],
         league_tag=lg["tag"],
@@ -260,6 +312,8 @@ def _build_match_input_from_espn(
             },
             "btts_ia": {"pick": btts_pick, "confianza": btts_conf},
             "estimados_ia": {"tarjetas_amarillas": 4.2, "corners_totales": 9.5},
+            "jugadores_clave_local": players_home or [],
+            "jugadores_clave_visita": players_away or [],
             "resumen_ia": (
                 f"Datos reales de {lg['country']} · {lg['name']} obtenidos en vivo (ESPN). "
                 "Carga las cuotas reales de TriunfoBet dentro de la ficha para certificar CALIDAD A."
@@ -324,13 +378,36 @@ async def fetch_agenda_live(
                 if resp.status_code != 200:
                     errors.append(f"{lg['name']}: HTTP {resp.status_code}")
                     continue
-                events = resp.json().get("events") or []
+                sb_json = resp.json()
+                events = sb_json.get("events") or []
                 if not events:
                     continue
+                league_logo = (((sb_json.get("leagues") or [{}])[0].get("logos") or [{}])[0].get("href")) or None
                 standings = await fetch_league_standings(client, slug)
+                roster_cache: Dict[str, List[Dict[str, Any]]] = {}
                 count_lg = 0
                 for ev in events:
-                    mi = _build_match_input_from_espn(ev, lg, standings)
+                    comps = ev.get("competitions") or []
+                    h_id = a_id = ""
+                    if comps:
+                        cs = comps[0].get("competitors") or []
+                        hc = next((c for c in cs if c.get("homeAway") == "home"), {})
+                        ac = next((c for c in cs if c.get("homeAway") == "away"), {})
+                        h_id = str((hc.get("team") or {}).get("id") or "")
+                        a_id = str((ac.get("team") or {}).get("id") or "")
+                    if h_id and h_id not in roster_cache:
+                        roster_cache[h_id] = await fetch_key_players_for_team(client, slug, h_id, limit=4)
+                    if a_id and a_id not in roster_cache:
+                        roster_cache[a_id] = await fetch_key_players_for_team(client, slug, a_id, limit=4)
+
+                    mi = _build_match_input_from_espn(
+                        ev,
+                        lg,
+                        standings,
+                        league_logo=league_logo,
+                        players_home=roster_cache.get(h_id, []),
+                        players_away=roster_cache.get(a_id, []),
+                    )
                     if not mi:
                         continue
                     # No sobrescribir si el usuario ya cargó cuotas verificadas de Triunfobet
@@ -338,6 +415,13 @@ async def fetch_agenda_live(
                     if existing_raw and existing_raw.triunfobet.fuente.strip().lower() == "triunfobet":
                         existing_raw.estado_partido = mi.estado_partido
                         existing_raw.marcador_final = mi.marcador_final or existing_raw.marcador_final
+                        existing_raw.logo_local = mi.logo_local or existing_raw.logo_local
+                        existing_raw.logo_visita = mi.logo_visita or existing_raw.logo_visita
+                        existing_raw.logo_liga = mi.logo_liga or existing_raw.logo_liga
+                        if mi.sofascore_ia.jugadores_clave_local:
+                            existing_raw.sofascore_ia.jugadores_clave_local = mi.sofascore_ia.jugadores_clave_local
+                        if mi.sofascore_ia.jugadores_clave_visita:
+                            existing_raw.sofascore_ia.jugadores_clave_visita = mi.sofascore_ia.jugadores_clave_visita
                         if mi.contexto.tabla:
                             existing_raw.contexto.tabla = mi.contexto.tabla
                         save_audit_pass(existing_raw, match_id=mi.match_id, pass_label="Sync Vivo")

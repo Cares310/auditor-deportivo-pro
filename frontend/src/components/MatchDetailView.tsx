@@ -16,6 +16,7 @@ import {
 import { MatchDetail, OddsUpdatePayload } from '../types';
 import { MarginPill, MatchStateBadge, QualityBadge, SettlementBadge } from './Badges';
 import { DiffHistoryPanel } from './DiffHistoryPanel';
+import { PlayerAvatar, TeamLogo } from './MediaBadges';
 import { PoissonHeatmap } from './PoissonHeatmap';
 
 interface MatchDetailViewProps {
@@ -181,6 +182,7 @@ export const MatchDetailView: React.FC<MatchDetailViewProps> = ({
       <section className="rounded-xl border border-[#243240] bg-gradient-to-br from-[#182430] via-[#16202A] to-[#0F171E] p-5 shadow-2xl">
         <div className="flex flex-wrap items-center justify-between gap-2 mb-4">
           <div className="flex items-center gap-2">
+            {match.logo_liga && <TeamLogo src={match.logo_liga} name={b1.liga} size={18} />}
             <span className="px-2 py-0.5 rounded bg-white/[0.06] border border-white/10 text-[10px] font-bold text-slate-300">
               {b1.league_tag}
             </span>
@@ -199,9 +201,12 @@ export const MatchDetailView: React.FC<MatchDetailViewProps> = ({
         </div>
 
         <div className="grid grid-cols-1 lg:grid-cols-3 gap-6 items-center">
-          <div className="text-center lg:text-right">
-            <div className="text-2xl font-black text-white tracking-tight">{match.equipo_local}</div>
-            <div className="text-[11px] text-slate-400 mt-0.5">Local · Racha {b2.racha_local.ultimos_10}</div>
+          <div className="flex flex-col items-center lg:items-end gap-2">
+            <TeamLogo src={match.logo_local} name={match.equipo_local} size={58} />
+            <div className="text-center lg:text-right">
+              <div className="text-xl font-black text-white tracking-tight">{match.equipo_local}</div>
+              <div className="text-[11px] text-slate-400 mt-0.5">Local · Racha {b2.racha_local.ultimos_10}</div>
+            </div>
           </div>
 
           <div className="text-center space-y-2">
@@ -220,13 +225,16 @@ export const MatchDetailView: React.FC<MatchDetailViewProps> = ({
                 <div className="bg-slate-400" style={{ width: `${(p1x2['X'] || 0) * 100}%` }} />
                 <div className="bg-emerald-500" style={{ width: `${(p1x2['2'] || 0) * 100}%` }} />
               </div>
-              <div className="text-[10px] text-slate-500 mt-1">Probabilidad de victoria SofaScore IA</div>
+              <div className="text-[10px] text-slate-500 mt-1">Probabilidad de victoria SofaScore IA / Modelo</div>
             </div>
           </div>
 
-          <div className="text-center lg:text-left">
-            <div className="text-2xl font-black text-white tracking-tight">{match.equipo_visita}</div>
-            <div className="text-[11px] text-slate-400 mt-0.5">Visita · Racha {b2.racha_visita.ultimos_10}</div>
+          <div className="flex flex-col items-center lg:items-start gap-2">
+            <TeamLogo src={match.logo_visita} name={match.equipo_visita} size={58} />
+            <div className="text-center lg:text-left">
+              <div className="text-xl font-black text-white tracking-tight">{match.equipo_visita}</div>
+              <div className="text-[11px] text-slate-400 mt-0.5">Visita · Racha {b2.racha_visita.ultimos_10}</div>
+            </div>
           </div>
         </div>
 
@@ -665,6 +673,47 @@ export const MatchDetailView: React.FC<MatchDetailViewProps> = ({
             </div>
           </div>
         </div>
+
+        {/* Jugadores Clave (con fotos reales) */}
+        {((ia.jugadores_clave_local?.length || 0) > 0 || (ia.jugadores_clave_visita?.length || 0) > 0) && (
+          <div className="rounded-xl bg-[#0F171E] border border-[#243240] p-4 space-y-3">
+            <div className="text-xs font-bold uppercase tracking-wider text-slate-200">
+              Jugadores Clave
+            </div>
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+              {[
+                { name: match.equipo_local, logo: match.logo_local, players: ia.jugadores_clave_local || [] },
+                { name: match.equipo_visita, logo: match.logo_visita, players: ia.jugadores_clave_visita || [] },
+              ].map((side) => (
+                <div key={side.name} className="space-y-2">
+                  <div className="flex items-center gap-2 text-xs font-bold text-[#5EEAD4]">
+                    <TeamLogo src={side.logo} name={side.name} size={18} />
+                    <span>{side.name}</span>
+                  </div>
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                    {side.players.map((pl: any, idx: number) => (
+                      <div
+                        key={idx}
+                        className="flex items-center gap-2.5 p-2 rounded-lg bg-[#16202A] border border-[#243240]"
+                      >
+                        <PlayerAvatar src={pl.foto} name={pl.nombre || pl.name || '?'} size={38} />
+                        <div className="min-w-0">
+                          <div className="text-xs font-semibold text-white truncate">
+                            {pl.nombre || pl.name}
+                          </div>
+                          <div className="text-[10px] text-slate-400">
+                            {pl.posicion || pl.pos || '—'}
+                            {pl.dorsal ? ` · #${pl.dorsal}` : ''}
+                          </div>
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              ))}
+            </div>
+          </div>
+        )}
 
         {/* Radar de Noticias / Señales (24–48h) */}
         <div className="rounded-xl bg-[#0F171E] border border-[#243240] p-4 space-y-3">

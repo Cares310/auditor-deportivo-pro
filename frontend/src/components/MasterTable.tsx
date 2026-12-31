@@ -2,6 +2,7 @@ import React from 'react';
 import { AlertTriangle, CalendarArrowUp, ChevronRight, ClipboardList, Link2, Lock, RefreshCw, RotateCw } from 'lucide-react';
 import { MatchSummaryItem } from '../types';
 import { MatchStateBadge, QualityBadge, SettlementBadge } from './Badges';
+import { TeamLogo } from './MediaBadges';
 
 interface MasterTableProps {
   title?: string;
@@ -145,9 +146,15 @@ export const MasterTable: React.FC<MasterTableProps> = ({
                     </td>
 
                     <td className="py-3 px-4">
-                      <div className="flex items-center gap-2">
+                      <div className="flex items-center gap-2 flex-wrap">
+                        <TeamLogo src={m.logo_local} name={m.equipo_local} size={20} />
                         <span className="text-[13px] font-semibold text-slate-100 group-hover:text-[#2DD4BF] transition-colors">
-                          {m.partido}
+                          {m.equipo_local}
+                        </span>
+                        <span className="text-[11px] text-slate-500">vs</span>
+                        <TeamLogo src={m.logo_visita} name={m.equipo_visita} size={20} />
+                        <span className="text-[13px] font-semibold text-slate-100 group-hover:text-[#2DD4BF] transition-colors">
+                          {m.equipo_visita}
                         </span>
                         {m.marcador_final && (
                           <span className="px-1.5 py-0.5 rounded bg-[#0F171E] border border-[#243240] text-[11px] font-bold text-white tabular-nums">
@@ -155,7 +162,8 @@ export const MasterTable: React.FC<MasterTableProps> = ({
                           </span>
                         )}
                       </div>
-                      <div className="mt-0.5 flex flex-wrap items-center gap-2 text-[11px] text-slate-400 tabular-nums">
+                      <div className="mt-1 flex flex-wrap items-center gap-1.5 text-[11px] text-slate-400 tabular-nums">
+                        {m.logo_liga && <TeamLogo src={m.logo_liga} name={m.liga} size={14} />}
                         <span>{m.liga}</span>
                         {m.overround_1x2 != null && (
                           <span>· Margen {(m.overround_1x2 * 100).toFixed(2)}%</span>

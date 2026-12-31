@@ -154,6 +154,11 @@ class MatchInput(BaseModel):
     partido: str
     equipo_local: Optional[str] = None
     equipo_visita: Optional[str] = None
+    logo_local: Optional[str] = None
+    logo_visita: Optional[str] = None
+    logo_liga: Optional[str] = None
+    team_id_local: Optional[str] = None
+    team_id_visita: Optional[str] = None
     operator_match_name: Optional[str] = None
     liga: str = "Premier League"
     league_tag: str = "ENG-PL"

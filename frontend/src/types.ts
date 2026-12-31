@@ -15,6 +15,9 @@ export interface MatchSummaryItem {
   partido: string;
   equipo_local: string;
   equipo_visita: string;
+  logo_local?: string | null;
+  logo_visita?: string | null;
+  logo_liga?: string | null;
   operator_match_name: string | null;
   estado_partido: 'PENDIENTE' | 'EN VIVO' | 'FINALIZADO';
   estado_auditoria: string;

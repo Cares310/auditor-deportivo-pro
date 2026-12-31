@@ -3,6 +3,7 @@ import { Calendar, Check, Copy, FileSpreadsheet, Lock } from 'lucide-react';
 import { api } from '../api';
 import { HistoryBalanceResponse } from '../types';
 import { QualityBadge, SettlementBadge } from './Badges';
+import { TeamLogo } from './MediaBadges';
 
 interface HistorialBalanceViewProps {
   initialDate: string;
@@ -198,7 +199,15 @@ export const HistorialBalanceView: React.FC<HistorialBalanceViewProps> = ({
                     <span className="font-bold text-white">{m.kickoff_hhmm}</span>{' '}
                     <span className="text-[10px] text-slate-400 ml-1">{m.league_tag}</span>
                   </td>
-                  <td className="py-2.5 px-4 font-semibold text-slate-100">{m.partido}</td>
+                  <td className="py-2.5 px-4 font-semibold text-slate-100">
+                    <span className="inline-flex items-center gap-2">
+                      <TeamLogo src={m.logo_local} name={m.equipo_local} size={18} />
+                      <span>{m.equipo_local}</span>
+                      <span className="text-slate-500 text-[10px]">vs</span>
+                      <TeamLogo src={m.logo_visita} name={m.equipo_visita} size={18} />
+                      <span>{m.equipo_visita}</span>
+                    </span>
+                  </td>
                   <td className="py-2.5 px-3"><QualityBadge value={m.semaforo_calidad} /></td>
                   <td className="py-2.5 px-3 text-slate-300">{m.pick_usuario || '—'}</td>
                   <td className="py-2.5 px-3 text-slate-400">{m.pick_bloque || '—'}</td>
