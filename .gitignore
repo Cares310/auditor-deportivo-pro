@@ -1,0 +1,23 @@
+# Python
+.venv/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+/build/
+/dist/
+*.spec
+*.exe
+
+# Node (keep frontend/dist tracked so source clone works without Node.js)
+node_modules/
+
+# Local runtime data & databases
+backend/data/auditor.db*
+backend/data/chromium_profile/
+datos_auditor/
+
+# OS / IDE
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/

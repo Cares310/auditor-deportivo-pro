@@ -1,0 +1,225 @@
+from __future__ import annotations
+
+import datetime as dt
+import io
+import sys
+from pathlib import Path
+
+from openpyxl import load_workbook
+
+BACKEND_DIR = Path(__file__).resolve().parent.parent
+if str(BACKEND_DIR) not in sys.path:
+    sys.path.insert(0, str(BACKEND_DIR))
+
+from database import apply_radar_veto, compute_pass_diff, init_db, save_audit_pass, save_radar_signals, seed_initial_data, settle_matches
+from excel_exporter import export_date_excel
+from matcher import match_entity, save_alias
+from math_engine import auditar_partido, calc_novig_dict, calcular_poisson, classify_margin
+from models import MatchInput
+from news_radar import classify_signal, parse_rss_xml
+
+
+def _fulham_arsenal_input() -> MatchInput:
+    return MatchInput(
+        partido="Fulham vs. Arsenal",
+        equipo_local="Fulham",
+        equipo_visita="Arsenal",
+        liga="Premier League",
+        league_tag="ENG-PL",
+        fecha_hora=f"{dt.date.today().isoformat()}T14:30:00",
+        sofascore_ia={
+            "prob_1x2": {"1": 0.11, "X": 0.22, "2": 0.67},
+            "goles_prob": {"under_1_5": 0.26, "over_2_5": 0.48},
+            "btts_ia": {"pick": "No", "confianza": 0.58},
+        },
+        stats={
+            "global_stats": {"gf_local": 0.9, "gc_local": 1.6, "gf_visita": 1.7, "gc_visita": 0.9},
+            "split_sede": {"gf_local_casa": 0.9, "gc_local_casa": 2.0, "gf_visita_fuera": 1.1, "gc_visita_fuera": 0.9},
+        },
+        triunfobet={
+            "fuente": "Triunfobet",
+            "1x2": {"1": 6.33, "X": 4.00, "2": 1.55},
+            "doble_oportunidad": {"1X": 2.25, "12": 1.23, "X2": 1.13},
+            "btts": {"Si": 2.00, "No": 1.76},
+            "goles_ou": {"1.5": (1.30, 3.40), "2.5": (1.94, 1.88), "3.5": (3.25, 1.33)},
+        },
+    )
+
+
+def test_fulham_arsenal_matches_pdf1():
+    res = auditar_partido(_fulham_arsenal_input())
+    # Overround 1X2 = 1/6.33 + 1/4.00 + 1/1.55 - 1 ≈ 0.0531 (5.31%)
+    assert abs(res["overround_1x2"] - 0.0531) < 0.002
+    assert classify_margin("1x2", res["overround_1x2"]) == "LIMPIO"
+    # Arsenal EV = 0.67 * 1.55 - 1 = +0.0385 (+3.85% / ~3.9%)
+    assert abs(res["mejor_ev"] - 0.0385) < 0.002
+    assert res["calidad"] == "CALIDAD A"
+    assert res["poisson_split"] is not None
+    assert res["reporte_8_bloques"]["bloque_7_escalera"]["cumplio_reglas_excel"] == "SÍ"
+    assert res["reporte_8_bloques"]["bloque_8_superlibre"]["tipo_excel"] == "Libre / No-Escalera"
+
+
+def test_margin_thresholds():
+    assert classify_margin("1x2", 0.052) == "LIMPIO"
+    assert classify_margin("1x2", 0.060) == "ACEPTABLE"
+    assert classify_margin("1x2", 0.069) == "CRITICO"
+    assert classify_margin("btts_goles", 0.064) == "LIMPIO"
+    assert classify_margin("btts_goles", 0.071) == "ACEPTABLE"
+    assert classify_margin("btts_goles", 0.075) == "CRITICO"
+    assert classify_margin("corners_tarjetas", 0.085) == "LIMPIO"
+    assert classify_margin("corners_tarjetas", 0.092) == "ACEPTABLE"
+    assert classify_margin("corners_tarjetas", 0.096) == "CRITICO"
+
+
+def test_ia_sum_alert_forces_sin_pick():
+    m = _fulham_arsenal_input()
+    m.sofascore_ia.prob_1x2 = {"1": 0.40, "X": 0.40, "2": 0.40}
+    res = auditar_partido(m)
+    assert res["calidad"] == "SIN PICK"
+    assert res["reporte_8_bloques"]["bloque_3_coherencia"]["alerta_ia"] is True
+
+
+def test_non_triunfobet_source_forces_sin_pick():
+    m = _fulham_arsenal_input()
+    m.triunfobet.fuente = "SofaScore"
+    res = auditar_partido(m)
+    assert res["calidad"] == "SIN PICK"
+
+
+def test_bet_builder_veto():
+    m = _fulham_arsenal_input()
+    m.triunfobet.bet_builder_legs = [
+        {"mercado": "2 (Arsenal)", "cuota": 1.55},
+        {"mercado": "Más de 7.5 córners", "cuota": 1.28},
+    ]
+    # Teórica = 1.984, real = 1.59 -> veto (<1.65 y recorte >15%)
+    m.triunfobet.bet_builder_cuota_real = 1.59
+    res = auditar_partido(m)
+    bb = res["reporte_8_bloques"]["bloque_6_veredicto"]["bet_builder"]
+    assert bb["veto"] is True
+    assert res["reporte_8_bloques"]["bloque_7_escalera"]["cumplio_reglas_excel"] == "NO"
+
+
+def test_poisson_matrix_properties():
+    p = calcular_poisson(1.5, 1.2)
+    s = p["probs"]["1"] + p["probs"]["X"] + p["probs"]["2"]
+    assert abs(s - 1.0) < 0.01
+    assert len(p["matrix_6x6"]) == 6
+    assert len(p["matrix_6x6"][0]) == 6
+
+
+def test_entity_matcher_4_stages():
+    # Stage 1: Normalization
+    r1 = match_entity("FC Barcelona", "Barcelona C.F.")
+    assert r1["status"] == "MATCH_CONFIRMADO"
+    # Stage 2: Alias
+    save_alias("test alias club", "Liverpool")
+    r2 = match_entity("Liverpool", "Test Alias Club")
+    assert r2["status"] == "MATCH_CONFIRMADO"
+    # Stage 3: Fuzzy >= 0.88
+    r3 = match_entity("Manchester", "Manchestr")
+    assert r3["status"] == "MATCH_CONFIRMADO"
+    # Stage 4: Fallback REVISAR_MATCH
+    r4 = match_entity("Inter", "F.C. Amb. Milano")
+    assert r4["status"] == "REVISAR_MATCH"
+
+
+def test_seed_settlement_and_excel_export():
+    init_db()
+    seed_initial_data()
+    today = dt.date.today().isoformat()
+    xlsx = export_date_excel(today)
+    wb = load_workbook(io.BytesIO(xlsx))
+    assert "Bloque 7 - Escalera" in wb.sheetnames
+    assert "Bloque 8 - Superlibre" in wb.sheetnames
+    assert "Resumen Jornada" in wb.sheetnames
+    assert wb["Bloque 7 - Escalera"].max_row >= 2
+
+
+def test_diff_engine_detects_odds_shift():
+    m1 = _fulham_arsenal_input()
+    r1 = auditar_partido(m1)
+    prev_pass = {
+        "odds_1x2_json": '{"1": 6.33, "X": 4.00, "2": 1.55}',
+        "novig_1x2_json": '{"1": 0.15, "X": 0.24, "2": 0.61}',
+        "lineup_snapshot_json": '{"estado": "POSIBLES", "bajas_confirmadas": [], "jugadores_clave_confirmados": ["Saka"]}',
+        "mejor_ev": 0.0385,
+        "calidad": "CALIDAD A",
+    }
+    m2 = m1.model_copy(deep=True)
+    m2.triunfobet.odds_1x2["2"] = 1.44  # delta -0.11 (>= 0.08)
+    m2.alineaciones.estado = "CONFIRMADAS"
+    m2.alineaciones.bajas_confirmadas = ["S. Lukić"]
+    r2 = auditar_partido(m2)
+    diff = compute_pass_diff(prev_pass, m2, r2)
+    assert diff["critical_change"] is True
+    assert diff["odds_deltas"]["2"]["delta"] == -0.11
+    assert any("S. Lukić" in c for c in diff["lineup_changes"])
+
+
+def test_radar_classify_signal():
+    alta = classify_signal("Saka ruled out with hamstring tear before clash", "BBC Sport")
+    assert alta["severidad"] == "SEÑAL ALTA"
+    assert alta["categoria"] == "Lesión / Baja"
+    assert alta["fuente_confiable"] is True
+
+    alta_clima = classify_signal("Partido suspendido por tormenta severa", "Marca")
+    assert alta_clima["severidad"] == "SEÑAL ALTA"
+    assert alta_clima["categoria"] == "Clima / Cancha"
+
+    media = classify_signal("Ödegaard es duda y entrenó aparte hoy", "Diario AS")
+    assert media["severidad"] == "SEÑAL MEDIA"
+    assert media["fuente_confiable"] is True
+
+    ruido = classify_signal("Los hinchas sueñan con la remontada este domingo", "Blog Fanático")
+    assert ruido["severidad"] == "RUIDO"
+    assert ruido["fuente_confiable"] is False
+
+
+def test_radar_parse_rss_xml():
+    sample_xml = """<?xml version="1.0" encoding="UTF-8"?>
+    <rss version="2.0"><channel>
+      <item>
+        <title>Star striker ruled out for Arsenal - Sky Sports</title>
+        <link>https://example.com/1</link>
+        <pubDate>Thu, 31 Dec 2026 02:00:00 GMT</pubDate>
+        <source>Sky Sports</source>
+      </item>
+      <item>
+        <title>Top 5 goals of the season - Random Blog</title>
+        <link>https://example.com/2</link>
+        <pubDate>Thu, 31 Dec 2026 01:00:00 GMT</pubDate>
+      </item>
+    </channel></rss>"""
+    items = parse_rss_xml(sample_xml, "Arsenal")
+    assert len(items) == 2
+    assert items[0]["severidad"] == "SEÑAL ALTA"
+    assert items[0]["fuente_confiable"] is True
+    assert items[0]["titulo"] == "Star striker ruled out for Arsenal"
+    assert items[1]["severidad"] == "RUIDO"
+    assert items[1]["fuente"] == "Random Blog"
+
+
+def test_apply_radar_veto_preserves_poisson_and_adds_pass():
+    init_db()
+    m = _fulham_arsenal_input()
+    m.match_id = "test-radar-veto"
+    base = save_audit_pass(m, match_id="test-radar-veto", pass_label="Base Radar Test")
+    base_poisson = base["report"]["poisson_global"]
+    base_passes = len(base["passes"])
+
+    save_radar_signals("test-radar-veto", {"counts": {"alta": 1, "media": 0, "ruido": 0}, "sugerir_veto": True, "veto_tipo": "bajas", "motivo_veto": "Baja clave confirmada", "items": [], "scanned_at": "2026-12-31T02:45:00", "window_hours": 48})
+    ok, msg, updated = apply_radar_veto("test-radar-veto", "bajas", "Baja clave confirmada por BBC")
+    assert ok is True
+    assert updated is not None
+    assert len(updated["passes"]) == base_passes + 1
+    assert updated["report"]["reporte_8_bloques"]["bloque_2_contexto"]["bajas_criticas_en_favorito"] is True
+    assert updated["report"]["poisson_global"] == base_poisson
+    assert updated["radar_signals"] is not None
+    # Clean up test row
+    from database import get_conn
+    conn = get_conn()
+    conn.execute("DELETE FROM audit_passes WHERE match_id = ?", ("test-radar-veto",))
+    conn.execute("DELETE FROM matches WHERE id = ?", ("test-radar-veto",))
+    conn.commit()
+    conn.close()

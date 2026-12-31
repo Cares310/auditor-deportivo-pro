@@ -1,0 +1,1091 @@
+from __future__ import annotations
+
+import datetime as dt
+import json
+import sqlite3
+import uuid
+from pathlib import Path
+from typing import Any, Dict, List, Optional, Tuple
+
+from matcher import match_pair
+from math_engine import auditar_partido
+from models import MatchInput
+from paths import get_data_dir
+
+
+def get_db_path() -> Path:
+    return get_data_dir() / "auditor.db"
+
+
+DATA_DIR = get_data_dir()
+DB_PATH = get_db_path()
+
+
+def get_conn() -> sqlite3.Connection:
+    db_path = get_db_path()
+    conn = sqlite3.connect(str(db_path))
+    conn.row_factory = sqlite3.Row
+    conn.execute("PRAGMA journal_mode=WAL;")
+    return conn
+
+
+def init_db() -> None:
+    conn = get_conn()
+    try:
+        conn.executescript(
+            """
+            CREATE TABLE IF NOT EXISTS matches (
+                id TEXT PRIMARY KEY,
+                match_date TEXT NOT NULL,
+                kickoff_iso TEXT NOT NULL,
+                kickoff_hhmm TEXT NOT NULL,
+                liga TEXT NOT NULL,
+                league_tag TEXT NOT NULL,
+                partido TEXT NOT NULL,
+                equipo_local TEXT NOT NULL,
+                equipo_visita TEXT NOT NULL,
+                operator_match_name TEXT,
+                estado_partido TEXT NOT NULL DEFAULT 'PENDIENTE',
+                estado_auditoria TEXT NOT NULL DEFAULT 'PENDIENTE',
+                semaforo_calidad TEXT NOT NULL DEFAULT 'PENDIENTE',
+                estado_emparejamiento TEXT NOT NULL DEFAULT 'MATCH_CONFIRMADO',
+                emparejamiento_detalle TEXT,
+                estado_alineacion TEXT NOT NULL DEFAULT 'NO_DISPONIBLE',
+                cambio_detectado INTEGER NOT NULL DEFAULT 0,
+                cambio_motivo TEXT,
+                pick_usuario TEXT,
+                pick_cuota REAL,
+                pick_bloque TEXT,
+                pick_nota TEXT,
+                pick_congelado_at TEXT,
+                cuota_inicial REAL,
+                cuota_actual REAL,
+                estado_liquidacion TEXT NOT NULL DEFAULT 'PENDIENTE_CIERRE',
+                marcador_final TEXT,
+                corners_finales INTEGER,
+                tarjetas_finales INTEGER,
+                latest_pass_id TEXT,
+                latest_report_json TEXT,
+                latest_input_json TEXT,
+                radar_signals_json TEXT,
+                updated_at TEXT NOT NULL
+            );
+
+            CREATE INDEX IF NOT EXISTS idx_matches_date ON matches(match_date);
+
+            CREATE TABLE IF NOT EXISTS audit_passes (
+                id TEXT PRIMARY KEY,
+                match_id TEXT NOT NULL,
+                pass_number INTEGER NOT NULL,
+                created_at TEXT NOT NULL,
+                label TEXT NOT NULL,
+                estado_alineacion TEXT NOT NULL,
+                calidad TEXT NOT NULL,
+                mejor_pick_label TEXT,
+                mejor_pick_cuota REAL,
+                mejor_ev REAL,
+                overround_1x2 REAL,
+                novig_1x2_json TEXT,
+                odds_1x2_json TEXT,
+                lineup_snapshot_json TEXT,
+                report_json TEXT NOT NULL,
+                diff_json TEXT,
+                FOREIGN KEY (match_id) REFERENCES matches(id) ON DELETE CASCADE
+            );
+
+            CREATE INDEX IF NOT EXISTS idx_passes_match ON audit_passes(match_id, pass_number);
+
+            CREATE TABLE IF NOT EXISTS settings (
+                key TEXT PRIMARY KEY,
+                value TEXT NOT NULL
+            );
+            """
+        )
+        # Migración segura para bases de datos existentes
+        cols = [r["name"] for r in conn.execute("PRAGMA table_info(matches)").fetchall()]
+        if "radar_signals_json" not in cols:
+            conn.execute("ALTER TABLE matches ADD COLUMN radar_signals_json TEXT")
+        conn.commit()
+    finally:
+        conn.close()
+
+
+def compute_pass_diff(
+    prev_pass: Optional[Dict[str, Any]],
+    curr_input: MatchInput,
+    curr_report: Dict[str, Any],
+) -> Dict[str, Any]:
+    """Calcula el diferencial analítico entre la pasada actual y la anterior (PDF 2 §4.2B & §5.2)."""
+    if prev_pass is None:
+        return {
+            "is_baseline": True,
+            "critical_change": False,
+            "summary": "Línea de Base registrada. Sin alertas de volatilidad.",
+            "odds_deltas": {},
+            "novig_deltas": {},
+            "ev_delta": None,
+            "lineup_changes": [],
+            "verdict_change": None,
+        }
+
+    prev_odds = json.loads(prev_pass["odds_1x2_json"] or "{}")
+    curr_odds = curr_input.triunfobet.odds_1x2 or {}
+    odds_deltas: Dict[str, Dict[str, float]] = {}
+    max_odds_move = 0.0
+    for k in ("1", "X", "2"):
+        if k in prev_odds and k in curr_odds:
+            delta = round(float(curr_odds[k]) - float(prev_odds[k]), 3)
+            odds_deltas[k] = {
+                "anterior": float(prev_odds[k]),
+                "actual": float(curr_odds[k]),
+                "delta": delta,
+            }
+            max_odds_move = max(max_odds_move, abs(delta))
+
+    prev_nv = json.loads(prev_pass["novig_1x2_json"] or "{}")
+    curr_nv = curr_report.get("novig_1x2") or {}
+    novig_deltas: Dict[str, float] = {}
+    for k in ("1", "X", "2"):
+        if k in prev_nv and k in curr_nv:
+            novig_deltas[k] = round(float(curr_nv[k]) - float(prev_nv[k]), 4)
+
+    prev_ev = prev_pass.get("mejor_ev")
+    curr_ev = curr_report.get("mejor_ev")
+    ev_delta = (
+        round(float(curr_ev) - float(prev_ev), 4)
+        if prev_ev is not None and curr_ev is not None
+        else None
+    )
+
+    prev_lineup = json.loads(prev_pass["lineup_snapshot_json"] or "{}")
+    prev_state = prev_lineup.get("estado", "NO_DISPONIBLE")
+    curr_state = curr_input.alineaciones.estado
+    lineup_changes: List[str] = []
+
+    if prev_state != curr_state:
+        lineup_changes.append(f"Estado de alineación: {prev_state} → {curr_state}")
+
+    prev_bajas = set(prev_lineup.get("bajas_confirmadas") or [])
+    curr_bajas = set(curr_input.alineaciones.bajas_confirmadas or [])
+    new_bajas = curr_bajas - prev_bajas
+    for b in sorted(new_bajas):
+        lineup_changes.append(f"Baja confirmada de última hora: {b}")
+
+    prev_key = set(prev_lineup.get("jugadores_clave_confirmados") or [])
+    curr_key = set(curr_input.alineaciones.jugadores_clave_confirmados or [])
+    for dropped in sorted(prev_key - curr_key):
+        lineup_changes.append(f"Rotación/Ausencia de jugador clave: {dropped}")
+
+    # Regla PDF 2 §5.1 y §5.2: POSIBLES no dispara alerta; CONFIRMADAS con cambios o movimiento >= ±0.08 sí.
+    confirmed_now = curr_state == "CONFIRMADAS"
+    critical_odds = max_odds_move >= 0.08
+    critical_lineup = confirmed_now and (bool(new_bajas) or bool(prev_key - curr_key))
+    critical_change = (confirmed_now and critical_odds) or critical_lineup or (
+        prev_pass["calidad"] != curr_report["calidad"]
+    )
+
+    verdict_change = None
+    if prev_pass["calidad"] != curr_report["calidad"]:
+        verdict_change = f"Semáforo: {prev_pass['calidad']} → {curr_report['calidad']}"
+    elif critical_odds:
+        verdict_change = f"Desplazamiento de cuota ≥ ±0.08 (máx {max_odds_move:.2f})"
+    else:
+        verdict_change = "Veredicto mantenido sin degradación."
+
+    reasons = []
+    if critical_lineup:
+        reasons.append("variaciones en titulares clave confirmados")
+    if critical_odds:
+        reasons.append(f"movimiento de cuotas de hasta {max_odds_move:.2f}")
+    if prev_pass["calidad"] != curr_report["calidad"]:
+        reasons.append(f"cambio de semáforo a {curr_report['calidad']}")
+    if not reasons:
+        summary = "Sin divergencias críticas respecto a la pasada anterior."
+    else:
+        summary = "CAMBIO DETECTADO: " + ", ".join(reasons) + "."
+
+    return {
+        "is_baseline": False,
+        "critical_change": critical_change,
+        "summary": summary,
+        "odds_deltas": odds_deltas,
+        "novig_deltas": novig_deltas,
+        "ev_delta": ev_delta,
+        "ev_anterior": prev_ev,
+        "ev_actual": curr_ev,
+        "lineup_changes": lineup_changes,
+        "verdict_change": verdict_change,
+    }
+
+
+def save_audit_pass(
+    m: MatchInput,
+    match_id: Optional[str] = None,
+    pass_label: Optional[str] = None,
+    created_at_override: Optional[str] = None,
+    force_match_status: Optional[str] = None,
+) -> Dict[str, Any]:
+    """Ejecuta el motor matemático, persiste partido + pasada y calcula Diff."""
+    mid = match_id or m.match_id or str(uuid.uuid4())[:12]
+    match_date = m.fecha_hora[:10]
+    kickoff_hhmm = m.fecha_hora[11:16] if len(m.fecha_hora) >= 16 else "00:00"
+    home = m.equipo_local or m.partido.split(" vs")[0].strip()
+    away = m.equipo_visita or (
+        m.partido.split(" vs")[1].lstrip(". ").strip() if " vs" in m.partido else "Visita"
+    )
+
+    report = auditar_partido(m)
+    mp = report.get("mejor_pick")
+    mp_label = f"{mp['mercado']} @ {mp['cuota_real']:.2f}" if mp else None
+    mp_cuota = float(mp["cuota_real"]) if mp else None
+
+    pair_res = match_pair(home, away, m.operator_match_name, m.fecha_hora, m.liga)
+    match_status = force_match_status or pair_res["status"]
+
+    now_iso = created_at_override or dt.datetime.now().isoformat(timespec="seconds")
+    now_hhmm = now_iso[11:16] if len(now_iso) >= 16 else "00:00"
+
+    conn = get_conn()
+    try:
+        existing = conn.execute("SELECT * FROM matches WHERE id = ?", (mid,)).fetchone()
+        prev_pass_row = conn.execute(
+            "SELECT * FROM audit_passes WHERE match_id = ? ORDER BY pass_number DESC LIMIT 1",
+            (mid,),
+        ).fetchone()
+        prev_pass = dict(prev_pass_row) if prev_pass_row else None
+        pass_number = (prev_pass["pass_number"] + 1) if prev_pass else 1
+
+        if not pass_label:
+            if m.alineaciones.estado == "CONFIRMADAS":
+                pass_label = f"Audición {pass_number} · {now_hhmm} [Alineaciones]"
+            else:
+                pass_label = f"Audición {pass_number} · {now_hhmm}"
+
+        diff = compute_pass_diff(prev_pass, m, report)
+        pass_id = str(uuid.uuid4())[:12]
+
+        # Estado de auditoría / semáforo
+        calidad = report["calidad"]
+        cambio_flag = 1 if diff.get("critical_change") else 0
+        cambio_motivo = diff.get("summary") if cambio_flag else None
+        estado_auditoria = (
+            "REVISAR"
+            if (match_status == "REVISAR_MATCH" or cambio_flag and calidad == "REVISAR")
+            else ("LISTO" if calidad in ("CALIDAD A", "CALIDAD B", "SIN PICK") else calidad)
+        )
+
+        # Preservar cuota inicial
+        cuota_inicial = (
+            existing["cuota_inicial"]
+            if existing and existing["cuota_inicial"] is not None
+            else (mp_cuota or (m.triunfobet.odds_1x2 or {}).get("1"))
+        )
+
+        if existing:
+            conn.execute(
+                """
+                UPDATE matches SET
+                    match_date = ?, kickoff_iso = ?, kickoff_hhmm = ?,
+                    liga = ?, league_tag = ?, partido = ?,
+                    equipo_local = ?, equipo_visita = ?, operator_match_name = ?,
+                    estado_partido = ?, estado_auditoria = ?, semaforo_calidad = ?,
+                    estado_emparejamiento = ?, emparejamiento_detalle = ?,
+                    estado_alineacion = ?,
+                    cambio_detectado = CASE WHEN ? = 1 THEN 1 ELSE cambio_detectado END,
+                    cambio_motivo = CASE WHEN ? = 1 THEN ? ELSE cambio_motivo END,
+                    cuota_inicial = ?, cuota_actual = ?,
+                    marcador_final = COALESCE(?, marcador_final),
+                    corners_finales = COALESCE(?, corners_finales),
+                    tarjetas_finales = COALESCE(?, tarjetas_finales),
+                    latest_pass_id = ?, latest_report_json = ?, latest_input_json = ?,
+                    updated_at = ?
+                WHERE id = ?
+                """,
+                (
+                    match_date, m.fecha_hora, kickoff_hhmm,
+                    m.liga, m.league_tag, m.partido,
+                    home, away, m.operator_match_name,
+                    m.estado_partido, estado_auditoria, calidad,
+                    match_status, pair_res["reason"],
+                    m.alineaciones.estado,
+                    cambio_flag,
+                    cambio_flag, cambio_motivo,
+                    cuota_inicial, mp_cuota,
+                    m.marcador_final, m.corners_finales, m.tarjetas_finales,
+                    pass_id, json.dumps(report, ensure_ascii=False),
+                    json.dumps(m.model_dump(by_alias=True), ensure_ascii=False),
+                    now_iso, mid,
+                ),
+            )
+        else:
+            conn.execute(
+                """
+                INSERT INTO matches (
+                    id, match_date, kickoff_iso, kickoff_hhmm, liga, league_tag,
+                    partido, equipo_local, equipo_visita, operator_match_name,
+                    estado_partido, estado_auditoria, semaforo_calidad,
+                    estado_emparejamiento, emparejamiento_detalle, estado_alineacion,
+                    cambio_detectado, cambio_motivo,
+                    cuota_inicial, cuota_actual, estado_liquidacion,
+                    marcador_final, corners_finales, tarjetas_finales,
+                    latest_pass_id, latest_report_json, latest_input_json, updated_at
+                ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+                """,
+                (
+                    mid, match_date, m.fecha_hora, kickoff_hhmm, m.liga, m.league_tag,
+                    m.partido, home, away, m.operator_match_name,
+                    m.estado_partido, estado_auditoria, calidad,
+                    match_status, pair_res["reason"], m.alineaciones.estado,
+                    cambio_flag, cambio_motivo,
+                    cuota_inicial, mp_cuota, "PENDIENTE_CIERRE",
+                    m.marcador_final, m.corners_finales, m.tarjetas_finales,
+                    pass_id, json.dumps(report, ensure_ascii=False),
+                    json.dumps(m.model_dump(by_alias=True), ensure_ascii=False),
+                    now_iso,
+                ),
+            )
+
+        conn.execute(
+            """
+            INSERT INTO audit_passes (
+                id, match_id, pass_number, created_at, label, estado_alineacion,
+                calidad, mejor_pick_label, mejor_pick_cuota, mejor_ev, overround_1x2,
+                novig_1x2_json, odds_1x2_json, lineup_snapshot_json, report_json, diff_json
+            ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+            """,
+            (
+                pass_id, mid, pass_number, now_iso, pass_label, m.alineaciones.estado,
+                calidad, mp_label, mp_cuota, report.get("mejor_ev"), report.get("overround_1x2"),
+                json.dumps(report.get("novig_1x2") or {}),
+                json.dumps(m.triunfobet.odds_1x2 or {}),
+                json.dumps(m.alineaciones.model_dump(), ensure_ascii=False),
+                json.dumps(report, ensure_ascii=False),
+                json.dumps(diff, ensure_ascii=False),
+            ),
+        )
+        conn.commit()
+    finally:
+        conn.close()
+
+    return get_match_detail(mid)  # type: ignore[return-value]
+
+
+def _serialize_match_row(row: sqlite3.Row, include_report: bool = False) -> Dict[str, Any]:
+    d = dict(row)
+    report = json.loads(d.pop("latest_report_json") or "{}")
+    radar_raw = d.pop("radar_signals_json", None)
+    d.pop("latest_input_json", None)
+    d["cambio_detectado"] = bool(d["cambio_detectado"])
+    d["available_picks"] = report.get("available_picks") or [
+        {"label": "No Sellado / Observación", "cuota": None, "ev": None, "key": "OBS"}
+    ]
+    d["mejor_pick"] = report.get("mejor_pick")
+    d["mejor_ev"] = report.get("mejor_ev")
+    d["overround_1x2"] = report.get("overround_1x2")
+    if include_report:
+        d["report"] = report
+        d["radar_signals"] = json.loads(radar_raw) if radar_raw else None
+    return d
+
+
+def list_available_dates() -> List[str]:
+    conn = get_conn()
+    try:
+        rows = conn.execute(
+            "SELECT DISTINCT match_date FROM matches ORDER BY match_date DESC"
+        ).fetchall()
+        dates = [r["match_date"] for r in rows]
+        today = dt.date.today().isoformat()
+        if today not in dates:
+            dates.insert(0, today)
+        return dates
+    finally:
+        conn.close()
+
+
+def list_matches_by_date(match_date: str) -> List[Dict[str, Any]]:
+    conn = get_conn()
+    try:
+        rows = conn.execute(
+            "SELECT * FROM matches WHERE match_date = ? ORDER BY kickoff_iso ASC",
+            (match_date,),
+        ).fetchall()
+        return [_serialize_match_row(r, include_report=False) for r in rows]
+    finally:
+        conn.close()
+
+
+def get_match_detail(match_id: str) -> Optional[Dict[str, Any]]:
+    conn = get_conn()
+    try:
+        row = conn.execute("SELECT * FROM matches WHERE id = ?", (match_id,)).fetchone()
+        if not row:
+            return None
+        match_data = _serialize_match_row(row, include_report=True)
+        pass_rows = conn.execute(
+            "SELECT * FROM audit_passes WHERE match_id = ? ORDER BY pass_number ASC",
+            (match_id,),
+        ).fetchall()
+        passes = []
+        for pr in pass_rows:
+            pd = dict(pr)
+            pd["novig_1x2"] = json.loads(pd.pop("novig_1x2_json") or "{}")
+            pd["odds_1x2"] = json.loads(pd.pop("odds_1x2_json") or "{}")
+            pd["lineup_snapshot"] = json.loads(pd.pop("lineup_snapshot_json") or "{}")
+            pd["report"] = json.loads(pd.pop("report_json") or "{}")
+            pd["diff"] = json.loads(pd.pop("diff_json") or "{}")
+            passes.append(pd)
+        match_data["passes"] = passes
+        return match_data
+    finally:
+        conn.close()
+
+
+def get_match_raw_input(match_id: str) -> Optional[MatchInput]:
+    conn = get_conn()
+    try:
+        row = conn.execute("SELECT latest_input_json FROM matches WHERE id = ?", (match_id,)).fetchone()
+        if not row or not row["latest_input_json"]:
+            return None
+        return MatchInput.model_validate(json.loads(row["latest_input_json"]))
+    finally:
+        conn.close()
+
+
+def freeze_user_pick(
+    match_id: str,
+    pick_label: str,
+    cuota_seleccionada: Optional[float],
+    bloque_origen: str,
+    nota: str = "",
+) -> Tuple[bool, str, Optional[Dict[str, Any]]]:
+    conn = get_conn()
+    try:
+        row = conn.execute("SELECT * FROM matches WHERE id = ?", (match_id,)).fetchone()
+        if not row:
+            return False, "Partido no encontrado.", None
+        if row["estado_partido"] == "EN VIVO":
+            return False, "El partido está EN VIVO; no se permite modificar el pick.", None
+        now_iso = dt.datetime.now().isoformat(timespec="seconds")
+        conn.execute(
+            """
+            UPDATE matches SET
+                pick_usuario = ?,
+                pick_cuota = ?,
+                pick_bloque = ?,
+                pick_nota = ?,
+                pick_congelado_at = ?,
+                updated_at = ?
+            WHERE id = ?
+            """,
+            (pick_label, cuota_seleccionada, bloque_origen, nota, now_iso, now_iso, match_id),
+        )
+        conn.commit()
+    finally:
+        conn.close()
+    return True, "Pick congelado correctamente.", get_match_detail(match_id)
+
+
+def ack_change_badge(match_id: str) -> Optional[Dict[str, Any]]:
+    conn = get_conn()
+    try:
+        conn.execute(
+            "UPDATE matches SET cambio_detectado = 0 WHERE id = ?",
+            (match_id,),
+        )
+        conn.commit()
+    finally:
+        conn.close()
+    return get_match_detail(match_id)
+
+
+def resolve_match_entity(match_id: str, status: str = "MATCH_CONFIRMADO", detail: str = "") -> Optional[Dict[str, Any]]:
+    conn = get_conn()
+    try:
+        conn.execute(
+            """
+            UPDATE matches SET
+                estado_emparejamiento = ?,
+                emparejamiento_detalle = ?,
+                estado_auditoria = CASE WHEN estado_auditoria = 'REVISAR' THEN 'LISTO' ELSE estado_auditoria END
+            WHERE id = ?
+            """,
+            (status, detail or "Emparejamiento confirmado manualmente y guardado en aliases.json.", match_id),
+        )
+        conn.commit()
+    finally:
+        conn.close()
+    return get_match_detail(match_id)
+
+
+def save_radar_signals(match_id: str, payload: Dict[str, Any]) -> Optional[Dict[str, Any]]:
+    conn = get_conn()
+    try:
+        now_iso = dt.datetime.now().isoformat(timespec="seconds")
+        conn.execute(
+            "UPDATE matches SET radar_signals_json = ?, updated_at = ? WHERE id = ?",
+            (json.dumps(payload, ensure_ascii=False), now_iso, match_id),
+        )
+        conn.commit()
+    finally:
+        conn.close()
+    return get_match_detail(match_id)
+
+
+def apply_radar_veto(
+    match_id: str, veto_tipo: str, motivo: str
+) -> Tuple[bool, str, Optional[Dict[str, Any]]]:
+    """Aplica la bandera de veto contextual (bajas/clima) y genera una nueva pasada sin tocar Poisson/No-Vig."""
+    raw = get_match_raw_input(match_id)
+    if not raw:
+        return False, "Partido no encontrado.", None
+    if raw.estado_partido == "EN VIVO":
+        return False, "El partido está EN VIVO; no se permite aplicar vetos pre-partido.", None
+
+    if veto_tipo == "clima":
+        raw.clima_adverso = True
+        raw.clima.adverso = True
+    else:
+        raw.bajas_criticas_en_favorito = True
+
+    tag_note = f"[Radar 24-48h] {motivo}".strip()
+    if raw.contexto.nota_contexto:
+        if tag_note not in raw.contexto.nota_contexto:
+            raw.contexto.nota_contexto = f"{raw.contexto.nota_contexto} | {tag_note}"
+    else:
+        raw.contexto.nota_contexto = tag_note
+
+    now_hhmm = dt.datetime.now().strftime("%H:%M")
+    detail = save_audit_pass(
+        raw,
+        match_id=match_id,
+        pass_label=f"Radar Señales · {now_hhmm}",
+    )
+    return True, "Veto aplicado al Bloque 2 y nueva pasada registrada.", detail
+
+
+def evaluate_pick_outcome(
+    pick_label: str,
+    marcador_final: Optional[str],
+    corners_finales: Optional[int],
+    tarjetas_finales: Optional[int],
+) -> str:
+    """Evalúa resultado post-partido (VERDE, ROJO, NULO, PENDIENTE_CIERRE)."""
+    if not pick_label or pick_label.startswith("No Sellado"):
+        return "NULO"
+    if not marcador_final or "-" not in marcador_final:
+        return "PENDIENTE_CIERRE"
+    try:
+        gl, gv = [int(x.strip()) for x in marcador_final.split("-")[:2]]
+    except ValueError:
+        return "PENDIENTE_CIERRE"
+
+    total_goles = gl + gv
+    pl = pick_label.lower()
+
+    if "córners" in pl or "corners" in pl:
+        if corners_finales is None:
+            return "PENDIENTE_CIERRE"
+        threshold = float(pl.split("de ")[-1].split(" ")[0])
+        if "más" in pl or "over" in pl:
+            return "VERDE" if corners_finales > threshold else "ROJO"
+        return "VERDE" if corners_finales < threshold else "ROJO"
+
+    if "tarjetas" in pl:
+        if tarjetas_finales is None:
+            return "PENDIENTE_CIERRE"
+        threshold = float(pl.split("de ")[-1].split(" ")[0])
+        if "más" in pl or "over" in pl:
+            return "VERDE" if tarjetas_finales > threshold else "ROJO"
+        return "VERDE" if tarjetas_finales < threshold else "ROJO"
+
+    if "1 (gana local)" in pl:
+        return "VERDE" if gl > gv else "ROJO"
+    if "2 (gana visitante)" in pl:
+        return "VERDE" if gv > gl else "ROJO"
+    if "x (empate)" in pl:
+        return "VERDE" if gl == gv else "ROJO"
+    if "1x" in pl:
+        return "VERDE" if gl >= gv else "ROJO"
+    if "x2" in pl:
+        return "VERDE" if gv >= gl else "ROJO"
+    if "btts — sí" in pl or "btts si" in pl:
+        return "VERDE" if (gl >= 1 and gv >= 1) else "ROJO"
+    if "btts — no" in pl or "btts no" in pl:
+        return "VERDE" if (gl == 0 or gv == 0) else "ROJO"
+    if "más de" in pl or "over" in pl:
+        try:
+            thr = float(pl.split("de ")[-1].split(" ")[0])
+            return "VERDE" if total_goles > thr else "ROJO"
+        except ValueError:
+            return "PENDIENTE_CIERRE"
+    if "menos de" in pl or "under" in pl:
+        try:
+            thr = float(pl.split("de ")[-1].split(" ")[0])
+            return "VERDE" if total_goles < thr else "ROJO"
+        except ValueError:
+            return "PENDIENTE_CIERRE"
+
+    return "PENDIENTE_CIERRE"
+
+
+def settle_matches(
+    date: Optional[str] = None,
+    match_id: Optional[str] = None,
+    override_result: Optional[str] = None,
+    marcador_final: Optional[str] = None,
+    corners_finales: Optional[int] = None,
+    tarjetas_finales: Optional[int] = None,
+) -> Dict[str, Any]:
+    """Liquida partidos FINALIZADOS con pick congelado y en PENDIENTE_CIERRE (PDF 2 §7)."""
+    conn = get_conn()
+    results = []
+    try:
+        if match_id:
+            rows = conn.execute("SELECT * FROM matches WHERE id = ?", (match_id,)).fetchall()
+        elif date:
+            rows = conn.execute(
+                """
+                SELECT * FROM matches
+                WHERE match_date = ?
+                  AND estado_partido = 'FINALIZADO'
+                  AND pick_usuario IS NOT NULL
+                  AND pick_usuario != ''
+                  AND estado_liquidacion = 'PENDIENTE_CIERRE'
+                """,
+                (date,),
+            ).fetchall()
+        else:
+            rows = conn.execute(
+                """
+                SELECT * FROM matches
+                WHERE estado_partido = 'FINALIZADO'
+                  AND pick_usuario IS NOT NULL
+                  AND estado_liquidacion = 'PENDIENTE_CIERRE'
+                """
+            ).fetchall()
+
+        now_iso = dt.datetime.now().isoformat(timespec="seconds")
+        for r in rows:
+            mf = marcador_final if marcador_final is not None else r["marcador_final"]
+            cf = corners_finales if corners_finales is not None else r["corners_finales"]
+            tf = tarjetas_finales if tarjetas_finales is not None else r["tarjetas_finales"]
+            outcome = override_result or evaluate_pick_outcome(r["pick_usuario"], mf, cf, tf)
+            conn.execute(
+                """
+                UPDATE matches SET
+                    estado_liquidacion = ?,
+                    marcador_final = ?,
+                    corners_finales = ?,
+                    tarjetas_finales = ?,
+                    updated_at = ?
+                WHERE id = ?
+                """,
+                (outcome, mf, cf, tf, now_iso, r["id"]),
+            )
+            results.append(
+                {
+                    "id": r["id"],
+                    "partido": r["partido"],
+                    "pick_usuario": r["pick_usuario"],
+                    "resultado": outcome,
+                    "marcador_final": mf,
+                }
+            )
+        conn.commit()
+    finally:
+        conn.close()
+    return {"settled_count": len(results), "items": results}
+
+
+def seed_initial_data() -> None:
+    """Siembra 3 partidos realistas basados en los PDFs y capturas solo si la DB está vacía."""
+    conn = get_conn()
+    try:
+        count = conn.execute("SELECT COUNT(*) AS c FROM matches").fetchone()["c"]
+        if count > 0:
+            return
+    finally:
+        conn.close()
+
+    today = dt.date.today().isoformat()
+
+    # 1. Fulham vs. Arsenal (Ejemplo exacto PDF 1 §6 + Captura 2 — 2 pasadas con Diff)
+    fulham_base = MatchInput(
+        match_id="fulham-arsenal",
+        partido="Fulham vs. Arsenal",
+        equipo_local="Fulham",
+        equipo_visita="Arsenal",
+        operator_match_name="Fulham vs Arsenal",
+        liga="Premier League",
+        league_tag="ENG-PL",
+        fecha_hora=f"{today}T14:30:00",
+        estado_partido="PENDIENTE",
+        clima={
+            "temperatura_c": 14,
+            "precipitacion_pct": 10,
+            "viento_kmh": 11,
+            "condicion": "Nublado leve",
+            "adverso": False,
+        },
+        sofascore_ia={
+            "prob_1x2": {"1": 0.11, "X": 0.22, "2": 0.67},
+            "goles_prob": {
+                "under_1_5": 0.26,
+                "over_1_5": 0.74,
+                "under_2_5": 0.52,
+                "over_2_5": 0.48,
+                "over_3_5": 0.27,
+            },
+            "btts_ia": {"pick": "No", "confianza": 0.58},
+            "marcadores_top": [
+                {"marcador": "0-2", "probabilidad": 0.142},
+                {"marcador": "0-1", "probabilidad": 0.131},
+                {"marcador": "1-2", "probabilidad": 0.098},
+            ],
+            "estimados_ia": {"tarjetas_amarillas": 3.8, "corners_totales": 9.4},
+            "resumen_ia": "Arsenal lidera con solidez defensiva y domina los indicadores de xG. Fulham acumula 10 partidos sin ganar y 3 sin anotar, con bajas sensibles en línea ofensiva.",
+        },
+        contexto={
+            "tabla": [
+                {"posicion": 1, "equipo": "Arsenal", "pj": 18, "dif": 22, "pts": 43},
+                {"posicion": 16, "equipo": "Fulham", "pj": 18, "dif": -9, "pts": 15},
+            ],
+            "racha_local": {
+                "ultimos_10": "0V-4E-6D",
+                "gf": 7,
+                "gc": 18,
+                "detalle_ultimos_5": ["D", "E", "D", "D", "E"],
+                "nota": "10 sin ganar, 3 sin anotar.",
+            },
+            "racha_visita": {
+                "ultimos_10": "8V-1E-1D",
+                "gf": 21,
+                "gc": 6,
+                "detalle_ultimos_5": ["V", "V", "E", "V", "V"],
+                "nota": "Sólido atrás y gran eficacia a balón parado.",
+            },
+            "h2h": [
+                {"fecha": "2026-04-12", "anio": 2026, "local": "Arsenal", "visitante": "Fulham", "marcador": "2-0"},
+                {"fecha": "2025-11-08", "anio": 2025, "local": "Fulham", "visitante": "Arsenal", "marcador": "0-2"},
+                {"fecha": "2024-12-08", "anio": 2024, "local": "Fulham", "visitante": "Arsenal", "marcador": "1-1"},
+                {"fecha": "2019-01-01", "anio": 2019, "local": "Arsenal", "visitante": "Fulham", "marcador": "4-1"},
+            ],
+            "bajas_clave": [
+                {"equipo": "Fulham", "jugador": "R. Jiménez", "rol": "ofensiva", "motivo": "Lesión muscular", "impacto_alto": True},
+                {"equipo": "Fulham", "jugador": "S. Lukić", "rol": "contención", "motivo": "Suspensión amarillas", "impacto_alto": True},
+                {"equipo": "Fulham", "jugador": "A. Robinson", "rol": "defensa", "motivo": "Duda física", "impacto_alto": False},
+            ],
+            "arbitro": {
+                "nombre": "Michael Oliver",
+                "partidos_temporada": 13,
+                "amarillas_promedio": 3.7,
+                "rojas_promedio": 0.1,
+                "penales_promedio": 0.2,
+                "delta_amarillas": -0.3,
+                "delta_rojas": 0.0,
+                "delta_penales": -0.1,
+                "historico_local": {"amarillas": 1.9, "rojas": 0.0, "penales": 0.1},
+                "historico_visita": {"amarillas": 1.6, "rojas": 0.0, "penales": 0.1},
+            },
+            "nota_contexto": "Veto total para Fulham por racha negativa y 3 bajas relevantes.",
+        },
+        stats={
+            "global_stats": {
+                "gf_local": 0.9,
+                "gc_local": 1.6,
+                "gf_visita": 1.7,
+                "gc_visita": 0.9,
+                "corners_local": 4.2,
+                "corners_visita": 6.4,
+                "tarjetas_local": 2.3,
+                "tarjetas_visita": 1.7,
+                "comparativa": [
+                    {"metric": "Goles por partido", "local": 0.9, "visita": 1.7},
+                    {"metric": "Goles recibidos", "local": 1.6, "visita": 0.9},
+                    {"metric": "Grandes ocasiones", "local": 1.4, "visita": 2.8},
+                    {"metric": "Disparos por partido", "local": 10.6, "visita": 15.9},
+                    {"metric": "Tiros a puerta", "local": 3.2, "visita": 5.8},
+                    {"metric": "Tiros de esquina", "local": 4.2, "visita": 6.4},
+                    {"metric": "Posesión de pelota", "local": 44, "visita": 59, "unit": "%"},
+                    {"metric": "Tarjetas amarillas", "local": 2.3, "visita": 1.7},
+                ],
+            },
+            "split_sede": {
+                "gf_local_casa": 0.9,
+                "gc_local_casa": 2.0,
+                "gf_visita_fuera": 1.1,
+                "gc_visita_fuera": 0.9,
+            },
+        },
+        triunfobet={
+            "fuente": "Triunfobet",
+            "1x2": {"1": 6.00, "X": 3.90, "2": 1.58},
+            "doble_oportunidad": {"1X": 2.22, "12": 1.24, "X2": 1.14},
+            "btts": {"Si": 2.00, "No": 1.76},
+            "goles_ou": {
+                "1.5": (1.30, 3.40),
+                "2.5": (1.94, 1.88),
+                "3.5": (3.25, 1.33),
+            },
+            "corners_ou": {"7.5": (1.28, 3.35), "9.5": (1.85, 1.88)},
+            "tarjetas_ou": {"3.5": (1.72, 2.05)},
+            "bet_builder_legs": [
+                {"mercado": "2 (Arsenal)", "cuota": 1.55},
+                {"mercado": "Más de 7.5 córners", "cuota": 1.28},
+            ],
+            "bet_builder_cuota_real": 1.86,
+        },
+        alineaciones={
+            "estado": "POSIBLES",
+            "titulares_local": ["Leno", "Tete", "Andersen", "Bassey", "Castagne", "Reed", "Pereira", "Iwobi", "Traoré", "Muniz", "Smith Rowe"],
+            "titulares_visita": ["Raya", "Timber", "Saliba", "Gabriel", "Calafiori", "Rice", "Ødegaard", "Merino", "Saka", "Havertz", "Martinelli"],
+            "jugadores_clave_confirmados": ["Saka", "Ødegaard", "Saliba", "Rice"],
+            "bajas_confirmadas": ["R. Jiménez"],
+        },
+    )
+    save_audit_pass(
+        fulham_base,
+        match_id="fulham-arsenal",
+        pass_label="Audición 1 · 04:00",
+        created_at_override=f"{today}T04:00:00",
+    )
+
+    # Pasada 2: Alineaciones confirmadas + ajuste de cuota (1.58 -> 1.55 exacto PDF 1)
+    fulham_p2 = fulham_base.model_copy(deep=True)
+    fulham_p2.triunfobet.odds_1x2 = {"1": 6.33, "X": 4.00, "2": 1.55}
+    fulham_p2.alineaciones.estado = "CONFIRMADAS"
+    fulham_p2.alineaciones.bajas_confirmadas = ["R. Jiménez", "S. Lukić"]
+    save_audit_pass(
+        fulham_p2,
+        match_id="fulham-arsenal",
+        pass_label="Audición 2 · 13:45 [Alineaciones]",
+        created_at_override=f"{today}T13:45:00",
+    )
+    freeze_user_pick(
+        "fulham-arsenal",
+        "2 (Gana Visitante) @ 1.55",
+        1.55,
+        "Bloque 7 (Escalera)",
+        "Cumple rango 1.25–1.60, EV+ y margen limpio.",
+    )
+
+    # 2. Aston Villa vs. Liverpool (Inspirado en Captura 1 Sofascore Pro — FINALIZADO)
+    villa = MatchInput(
+        match_id="aston-villa-liverpool",
+        partido="Aston Villa vs. Liverpool",
+        equipo_local="Aston Villa",
+        equipo_visita="Liverpool",
+        operator_match_name="Aston Villa vs Liverpool",
+        liga="Premier League",
+        league_tag="ENG-PL",
+        fecha_hora=f"{today}T10:15:00",
+        estado_partido="FINALIZADO",
+        marcador_final="2-5",
+        corners_finales=11,
+        tarjetas_finales=4,
+        clima={
+            "temperatura_c": 11,
+            "precipitacion_pct": 25,
+            "viento_kmh": 14,
+            "condicion": "Lluvia ligera",
+            "adverso": False,
+        },
+        sofascore_ia={
+            "prob_1x2": {"1": 0.45, "X": 0.29, "2": 0.26},
+            "goles_prob": {
+                "under_1_5": 0.13,
+                "over_1_5": 0.87,
+                "under_2_5": 0.37,
+                "over_2_5": 0.63,
+                "over_3_5": 0.40,
+            },
+            "btts_ia": {"pick": "Sí", "confianza": 0.65},
+            "marcadores_top": [
+                {"marcador": "1-1", "probabilidad": 0.121},
+                {"marcador": "2-1", "probabilidad": 0.088},
+                {"marcador": "1-2", "probabilidad": 0.075},
+            ],
+            "estimados_ia": {"tarjetas_amarillas": 4.0, "corners_totales": 11.0},
+            "resumen_ia": "Se prevé que ambos equipos anoten; Aston Villa promedia 1.8 goles y Liverpool 1.4, con bajas sensibles en la zaga visitante (Van Dijk y Kerkez).",
+        },
+        contexto={
+            "tabla": [
+                {"posicion": 5, "equipo": "Liverpool", "pj": 17, "dif": 7, "pts": 30},
+                {"posicion": 7, "equipo": "Aston Villa", "pj": 17, "dif": 8, "pts": 28},
+            ],
+            "racha_local": {
+                "ultimos_10": "4V-5E-1D",
+                "gf": 18,
+                "gc": 11,
+                "detalle_ultimos_5": ["V", "V", "V", "E", "V"],
+                "nota": "3 victorias seguidas sin recibir goles.",
+            },
+            "racha_visita": {
+                "ultimos_10": "5V-3E-2D",
+                "gf": 17,
+                "gc": 13,
+                "detalle_ultimos_5": ["V", "E", "D", "V", "V"],
+                "nota": "Invicto en 4 pero sin dejar el arco en cero en 3.",
+            },
+            "h2h": [
+                {"fecha": "2025-10-25", "anio": 2025, "local": "Aston Villa", "visitante": "Liverpool", "marcador": "4-2"},
+                {"fecha": "2025-05-11", "anio": 2025, "local": "Liverpool", "visitante": "Aston Villa", "marcador": "2-0"},
+                {"fecha": "2024-12-29", "anio": 2024, "local": "Aston Villa", "visitante": "Liverpool", "marcador": "2-2"},
+            ],
+            "bajas_clave": [
+                {"equipo": "Liverpool", "jugador": "Virgil van Dijk", "rol": "defensa", "motivo": "Lesión rodilla", "impacto_alto": True},
+                {"equipo": "Liverpool", "jugador": "Miloš Kerkez", "rol": "defensa", "motivo": "Amarillas acumuladas", "impacto_alto": False},
+                {"equipo": "Aston Villa", "jugador": "Victor Lindelöf", "rol": "defensa", "motivo": "Isquiotibiales", "impacto_alto": False},
+                {"equipo": "Aston Villa", "jugador": "João Gomes", "rol": "contención", "motivo": "Tarjeta roja", "impacto_alto": True},
+            ],
+            "arbitro": {
+                "nombre": "Andy Madley",
+                "partidos_temporada": 11,
+                "amarillas_promedio": 4.1,
+                "rojas_promedio": 0.0,
+                "penales_promedio": 0.4,
+                "delta_amarillas": 0.8,
+                "delta_rojas": -0.2,
+                "delta_penales": 0.1,
+                "historico_local": {"amarillas": 2.0, "rojas": 0.1, "penales": 0.1},
+                "historico_visita": {"amarillas": 1.9, "rojas": 0.0, "penales": 0.0},
+            },
+            "nota_contexto": "Duelo directo por puestos europeos separados por 2 puntos.",
+        },
+        stats={
+            "global_stats": {
+                "gf_local": 1.8,
+                "gc_local": 1.4,
+                "gf_visita": 1.4,
+                "gc_visita": 1.0,
+                "corners_local": 4.7,
+                "corners_visita": 6.6,
+                "tarjetas_local": 2.4,
+                "tarjetas_visita": 2.5,
+                "comparativa": [
+                    {"metric": "Goles por partido", "local": 1.8, "visita": 1.4},
+                    {"metric": "Goles recibidos", "local": 1.4, "visita": 1.0},
+                    {"metric": "Grandes ocasiones", "local": 2.5, "visita": 2.8},
+                    {"metric": "Disparos por partido", "local": 14.1, "visita": 17.9},
+                    {"metric": "Tiros a puerta", "local": 4.5, "visita": 5.4},
+                    {"metric": "Tiros de esquina", "local": 4.7, "visita": 6.6},
+                    {"metric": "Posesión de pelota", "local": 50, "visita": 55, "unit": "%"},
+                    {"metric": "Tarjetas amarillas", "local": 2.4, "visita": 2.5},
+                ],
+            },
+            "split_sede": {
+                "gf_local_casa": 1.4,
+                "gc_local_casa": 1.2,
+                "gf_visita_fuera": 1.5,
+                "gc_visita_fuera": 1.1,
+            },
+        },
+        triunfobet={
+            "fuente": "Triunfobet",
+            "1x2": {"1": 2.30, "X": 3.55, "2": 3.10},
+            "doble_oportunidad": {"1X": 1.38, "12": 1.28, "X2": 1.62},
+            "btts": {"Si": 1.62, "No": 2.25},
+            "goles_ou": {
+                "1.5": (1.22, 4.10),
+                "2.5": (1.68, 2.18),
+                "3.5": (2.60, 1.48),
+            },
+            "corners_ou": {"9.5": (1.65, 2.15), "10.5": (1.92, 1.85)},
+            "tarjetas_ou": {"3.5": (1.62, 2.20)},
+        },
+        alineaciones={"estado": "CONFIRMADAS"},
+    )
+    save_audit_pass(
+        villa,
+        match_id="aston-villa-liverpool",
+        pass_label="Audición 1 · 08:30 [Alineaciones]",
+        created_at_override=f"{today}T08:30:00",
+    )
+    freeze_user_pick(
+        "aston-villa-liverpool",
+        "BTTS — Sí @ 1.62",
+        1.62,
+        "Bloque 8 (Superlibre)",
+        "Listo para liquidar con botón Liquidar / Verificar.",
+    )
+
+    # 3. Inter vs. Napoli (Demuestra estado REVISAR_MATCH de emparejamiento)
+    inter = MatchInput(
+        match_id="inter-napoli",
+        partido="Inter vs. Napoli",
+        equipo_local="Inter",
+        equipo_visita="Napoli",
+        operator_match_name="F.C. Amb. Milano vs SSC Partenope",
+        liga="Serie A",
+        league_tag="ITA-SA",
+        fecha_hora=f"{today}T16:45:00",
+        estado_partido="PENDIENTE",
+        clima={
+            "temperatura_c": 9,
+            "precipitacion_pct": 65,
+            "viento_kmh": 22,
+            "condicion": "Lluvia intensa",
+            "adverso": True,
+        },
+        sofascore_ia={
+            "prob_1x2": {"1": 0.48, "X": 0.29, "2": 0.23},
+            "goles_prob": {"under_1_5": 0.31, "under_2_5": 0.56, "over_2_5": 0.44},
+            "btts_ia": {"pick": "No", "confianza": 0.54},
+            "marcadores_top": [
+                {"marcador": "1-0", "probabilidad": 0.135},
+                {"marcador": "1-1", "probabilidad": 0.122},
+            ],
+            "estimados_ia": {"tarjetas_amarillas": 4.9, "corners_totales": 9.8},
+            "resumen_ia": "Partido táctico con lluvia prevista; ligero favoritismo local pero margen ajustado en 1X2.",
+        },
+        contexto={
+            "tabla": [
+                {"posicion": 2, "equipo": "Inter", "pj": 17, "dif": 21, "pts": 38},
+                {"posicion": 3, "equipo": "Napoli", "pj": 17, "dif": 16, "pts": 36},
+            ],
+            "racha_local": {"ultimos_10": "6V-3E-1D", "gf": 19, "gc": 8, "detalle_ultimos_5": ["V", "E", "V", "V", "E"]},
+            "racha_visita": {"ultimos_10": "6V-2E-2D", "gf": 15, "gc": 9, "detalle_ultimos_5": ["V", "D", "V", "E", "V"]},
+            "h2h": [
+                {"fecha": "2025-11-10", "anio": 2025, "local": "Inter", "visitante": "Napoli", "marcador": "1-1"},
+                {"fecha": "2025-03-02", "anio": 2025, "local": "Napoli", "visitante": "Inter", "marcador": "1-1"},
+            ],
+            "bajas_clave": [],
+            "arbitro": {"nombre": "Daniele Orsato", "partidos_temporada": 9, "amarillas_promedio": 5.1, "rojas_promedio": 0.2, "penales_promedio": 0.3},
+        },
+        stats={
+            "global_stats": {
+                "gf_local": 1.9,
+                "gc_local": 0.8,
+                "gf_visita": 1.5,
+                "gc_visita": 0.9,
+                "comparativa": [
+                    {"metric": "Goles por partido", "local": 1.9, "visita": 1.5},
+                    {"metric": "Goles recibidos", "local": 0.8, "visita": 0.9},
+                    {"metric": "Disparos por partido", "local": 15.2, "visita": 12.8},
+                    {"metric": "Posesión de pelota", "local": 54, "visita": 51, "unit": "%"},
+                ],
+            },
+            "split_sede": {
+                "gf_local_casa": 2.1,
+                "gc_local_casa": 0.7,
+                "gf_visita_fuera": 1.3,
+                "gc_visita_fuera": 1.0,
+            },
+        },
+        triunfobet={
+            "fuente": "Triunfobet",
+            "1x2": {"1": 2.05, "X": 3.25, "2": 3.55},
+            "doble_oportunidad": {"1X": 1.28, "12": 1.31, "X2": 1.72},
+            "btts": {"Si": 1.88, "No": 1.84},
+            "goles_ou": {"2.5": (2.05, 1.76)},
+        },
+        alineaciones={"estado": "NO_DISPONIBLE"},
+        clima_adverso=True,
+    )
+    save_audit_pass(
+        inter,
+        match_id="inter-napoli",
+        pass_label="Audición 1 · 04:05",
+        created_at_override=f"{today}T04:05:00",
+    )

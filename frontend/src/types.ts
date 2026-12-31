@@ -1,0 +1,268 @@
+export interface AvailablePick {
+  label: string;
+  cuota: number | null;
+  ev: number | null;
+  key: string;
+}
+
+export interface MatchSummaryItem {
+  id: string;
+  match_date: string;
+  kickoff_iso: string;
+  kickoff_hhmm: string;
+  liga: string;
+  league_tag: string;
+  partido: string;
+  equipo_local: string;
+  equipo_visita: string;
+  operator_match_name: string | null;
+  estado_partido: 'PENDIENTE' | 'EN VIVO' | 'FINALIZADO';
+  estado_auditoria: string;
+  semaforo_calidad: 'CALIDAD A' | 'CALIDAD B' | 'SIN PICK' | 'REVISAR' | 'REAUDITAR' | 'PENDIENTE';
+  estado_emparejamiento: 'MATCH_CONFIRMADO' | 'REVISAR_MATCH';
+  emparejamiento_detalle: string | null;
+  estado_alineacion: 'NO_DISPONIBLE' | 'POSIBLES' | 'CONFIRMADAS';
+  cambio_detectado: boolean;
+  cambio_motivo: string | null;
+  pick_usuario: string | null;
+  pick_cuota: number | null;
+  pick_bloque: string | null;
+  pick_nota: string | null;
+  pick_congelado_at: string | null;
+  cuota_inicial: number | null;
+  cuota_actual: number | null;
+  estado_liquidacion: 'PENDIENTE_CIERRE' | 'VERDE' | 'ROJO' | 'NULO';
+  marcador_final: string | null;
+  corners_finales: number | null;
+  tarjetas_finales: number | null;
+  available_picks: AvailablePick[];
+  mejor_pick: ComparativaRow | null;
+  mejor_ev: number | null;
+  overround_1x2: number | null;
+  updated_at: string;
+}
+
+export interface ComparativaRow {
+  key: string;
+  mercado: string;
+  cuota_real: number;
+  prob_ia: number | null;
+  poisson_global: number | null;
+  poisson_split: number | null;
+  prob_novig: number | null;
+  overround: number | null;
+  margen_estado: string;
+  ev_ia: number | null;
+  clasificacion_escalera: string;
+}
+
+export interface PoissonLayer {
+  lambda_local: number;
+  lambda_visita: number;
+  probs: Record<string, number>;
+  matrix_6x6: number[][];
+  matrix_labels: string[];
+  top_scores: { marcador: string; probabilidad: number }[];
+}
+
+export interface PassDiff {
+  is_baseline: boolean;
+  critical_change: boolean;
+  summary: string;
+  odds_deltas: Record<string, { anterior: number; actual: number; delta: number }>;
+  novig_deltas: Record<string, number>;
+  ev_delta: number | null;
+  ev_anterior?: number | null;
+  ev_actual?: number | null;
+  lineup_changes: string[];
+  verdict_change: string | null;
+}
+
+export interface AuditPassRecord {
+  id: string;
+  match_id: string;
+  pass_number: number;
+  created_at: string;
+  label: string;
+  estado_alineacion: string;
+  calidad: string;
+  mejor_pick_label: string | null;
+  mejor_pick_cuota: number | null;
+  mejor_ev: number | null;
+  overround_1x2: number | null;
+  novig_1x2: Record<string, number>;
+  odds_1x2: Record<string, number>;
+  diff: PassDiff;
+  report: MatchReport;
+}
+
+export interface MatchReport {
+  partido: string;
+  calidad: string;
+  razon: string;
+  mejor_pick: ComparativaRow | null;
+  mejor_ev: number | null;
+  overround_1x2: number;
+  overround_btts: number;
+  novig_1x2: Record<string, number>;
+  poisson_global: Record<string, number>;
+  poisson_split: Record<string, number> | null;
+  available_picks: AvailablePick[];
+  input_snapshot: any;
+  reporte_8_bloques: {
+    bloque_1_legibilidad: {
+      titulo: string;
+      partido: string;
+      liga: string;
+      league_tag: string;
+      fecha_hora: string;
+      fuente_cuotas: string;
+      fuente_autenticada: boolean;
+      cuotas_1x2_completas: boolean;
+      clima: {
+        temperatura_c?: number;
+        precipitacion_pct?: number;
+        viento_kmh?: number;
+        condicion: string;
+        adverso: boolean;
+      };
+      estado_alineacion: string;
+    };
+    bloque_2_contexto: {
+      titulo: string;
+      tabla: { posicion: number; equipo: string; pj: number; dif: number; pts: number }[];
+      racha_local: { ultimos_10: string; gf: number; gc: number; detalle_ultimos_5: string[]; nota?: string };
+      racha_visita: { ultimos_10: string; gf: number; gc: number; detalle_ultimos_5: string[]; nota?: string };
+      h2h: { fecha: string; anio?: number; local: string; visitante: string; marcador: string; descartado_por_antiguedad: boolean }[];
+      h2h_descartados_5y: number;
+      bajas_clave: { equipo: string; jugador: string; rol: string; motivo: string; impacto_alto: boolean }[];
+      bajas_criticas_en_favorito: boolean;
+      arbitro: {
+        nombre: string;
+        partidos_temporada: number;
+        amarillas_promedio: number;
+        rojas_promedio: number;
+        penales_promedio: number;
+        delta_amarillas: number;
+        delta_rojas: number;
+        delta_penales: number;
+        historico_local?: Record<string, number>;
+        historico_visita?: Record<string, number>;
+      };
+      nota_contexto?: string;
+    };
+    bloque_3_coherencia: {
+      titulo: string;
+      suma_prob_ia_1x2: number;
+      alerta_ia: boolean;
+      divergencia_modelos: boolean;
+      alertas: string[];
+      estimados_ia: { tarjetas_amarillas?: number; corners_totales?: number };
+    };
+    bloque_4_margenes: {
+      titulo: string;
+      '1x2': { overround: number; total_imp: number; clasificacion: string; novig: Record<string, number>; cuotas: Record<string, number> };
+      doble_oportunidad: { overround: number; novig: Record<string, number>; cuotas: Record<string, number> };
+      btts: { overround: number; clasificacion: string; novig: Record<string, number>; cuotas: Record<string, number> };
+      goles_ou: Record<string, { overround: number; clasificacion: string; novig: Record<string, number>; cuotas: Record<string, number> }>;
+      corners_ou: Record<string, { overround: number; clasificacion: string; novig: Record<string, number>; cuotas: Record<string, number> }>;
+      tarjetas_ou: Record<string, { overround: number; clasificacion: string; novig: Record<string, number>; cuotas: Record<string, number> }>;
+    };
+    bloque_5_comparativa: {
+      titulo: string;
+      filas: ComparativaRow[];
+      poisson_global: PoissonLayer;
+      poisson_split: PoissonLayer | null;
+      season_comparison: { metric: string; local: number; visita: number; unit?: string }[];
+    };
+    bloque_6_veredicto: {
+      titulo: string;
+      la_buena: string;
+      la_menos_mala: string;
+      bankroll_prueba: string;
+      etiqueta_auditoria: string;
+      razon: string;
+      bet_builder: {
+        activo: boolean;
+        cuota_teorica: number | null;
+        cuota_real: number | null;
+        recorte_pct: number;
+        veto: boolean;
+        detalle: string;
+      };
+    };
+    bloque_7_escalera: {
+      titulo: string;
+      piso_cuota: number;
+      rango_combinado: string;
+      max_selecciones: number;
+      max_bet_builders: number;
+      decision: string;
+      cuota_referencia: number | null;
+      veto_bet_builder: boolean;
+      cumplio_reglas_excel: string;
+    };
+    bloque_8_superlibre: {
+      titulo: string;
+      decision: string;
+      motivo: string;
+      alternativa_secundaria: string | null;
+      tipo_excel: string;
+    };
+  };
+}
+
+export interface RadarSignalItem {
+  equipo: string;
+  titulo: string;
+  fuente: string;
+  link: string;
+  fecha: string;
+  severidad: 'SEÑAL ALTA' | 'SEÑAL MEDIA' | 'RUIDO';
+  categoria: string;
+  fuente_confiable: boolean;
+  tier_label: string;
+}
+
+export interface RadarSignalsPayload {
+  scanned_at: string;
+  window_hours: number;
+  counts: { alta: number; media: number; ruido: number };
+  sugerir_veto: boolean;
+  veto_tipo: 'bajas' | 'clima' | null;
+  motivo_veto: string;
+  items: RadarSignalItem[];
+  error?: string;
+  warnings?: string[];
+}
+
+export interface MatchDetail extends MatchSummaryItem {
+  report: MatchReport;
+  passes: AuditPassRecord[];
+  radar_signals?: RadarSignalsPayload | null;
+}
+
+export interface DaySummaryResponse {
+  date: string;
+  matches: MatchSummaryItem[];
+  summary: {
+    total: number;
+    pendientes: number;
+    en_cache: number;
+    calidad_a: number;
+    calidad_b: number;
+    sin_pick: number;
+    cambios: number;
+    pendientes_cierre: number;
+  };
+  empty_message: string | null;
+}
+
+export interface SystemStatus {
+  state: 'IDLE' | 'RUNNING' | 'PAUSADO_ANTIBOT' | 'ERROR';
+  pause_reason: string | null;
+  processed_count: number;
+  last_ram_mb: number;
+  playwright_installed: boolean;
+  last_log: string;
+}
