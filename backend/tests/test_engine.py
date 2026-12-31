@@ -367,3 +367,65 @@ def test_v15_media_whitelist_and_cdp_status():
     from automation.cdp_browser import cdp_browser
     st = cdp_browser.status()
     assert "state" in st and "chromium_found" in st and "user_data_dir" in st
+
+
+def test_v17_pending_preserve_reaudit_and_finished_block():
+    import asyncio
+    from fastapi import HTTPException
+    from database import get_conn, get_exceptions, init_db, mark_match_reaudit, save_audit_pass
+    import main as api_main
+
+    init_db()
+    mid_new = "test-v17-pending"
+    mid_listo = "test-v17-listo"
+    try:
+        # 1) Nuevo partido importado de cartelera queda PENDIENTE
+        m_pend = _fulham_arsenal_input()
+        m_pend.match_id = mid_new
+        d_pend = save_audit_pass(
+            m_pend,
+            match_id=mid_new,
+            pass_label="Cartelera SofaScore",
+            override_audit_status="PENDIENTE",
+            override_calidad="PENDIENTE",
+        )
+        assert d_pend["estado_auditoria"] == "PENDIENTE"
+        assert d_pend["semaforo_calidad"] == "PENDIENTE"
+
+        # 2) Partido ya LISTO NO se sobreescribe al re-importar cartelera
+        m_listo = _fulham_arsenal_input()
+        m_listo.match_id = mid_listo
+        d_listo = save_audit_pass(m_listo, match_id=mid_listo)
+        assert d_listo["estado_auditoria"] == "LISTO"
+        d_sync = save_audit_pass(
+            m_listo,
+            match_id=mid_listo,
+            override_audit_status="PENDIENTE",
+            override_calidad="PENDIENTE",
+        )
+        assert d_sync["estado_auditoria"] == "LISTO"
+        assert d_sync["semaforo_calidad"] == d_listo["semaforo_calidad"]
+
+        # 3) mark_match_reaudit aparece en excepciones con código exacto
+        d_re = mark_match_reaudit(mid_new, "No aparecieron anclas tras recarga", code="TIMEOUT_SOFASCORE")
+        assert d_re is not None and d_re["estado_auditoria"] == "REAUDITAR"
+        exc = get_exceptions()
+        found = [f for f in exc["data_failures"] if f["id"] == mid_new]
+        assert len(found) == 1 and found[0]["error_code"] == "TIMEOUT_SOFASCORE"
+
+        # 4) /api/matches/{id}/reaudit devuelve HTTP 409 si FINALIZADO
+        conn = get_conn()
+        conn.execute("UPDATE matches SET estado_partido = 'FINALIZADO' WHERE id = ?", (mid_listo,))
+        conn.commit()
+        conn.close()
+        try:
+            asyncio.run(api_main.reaudit_match(mid_listo))
+            assert False, "Debió lanzar HTTPException 409 para partido FINALIZADO"
+        except HTTPException as ex:
+            assert ex.status_code == 409
+    finally:
+        conn = get_conn()
+        conn.execute("DELETE FROM audit_passes WHERE match_id IN (?, ?)", (mid_new, mid_listo))
+        conn.execute("DELETE FROM matches WHERE id IN (?, ?)", (mid_new, mid_listo))
+        conn.commit()
+        conn.close()

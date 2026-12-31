@@ -195,15 +195,132 @@ class IsolatedCDPBrowser:
             if msg.get("id") == cid:
                 return msg.get("result") or {}
 
-    async def run_tab_script(
+    async def _detect_antibot(self, ws, url: str) -> Optional[str]:
+        check = await self._cdp_call(
+            ws,
+            "Runtime.evaluate",
+            {
+                "expression": "document.body ? document.body.innerText.slice(0, 2200) : ''",
+                "returnByValue": True,
+            },
+            timeout_s=10.0,
+        )
+        snippet = str(((check.get("result") or {}).get("value") or "")).lower()
+        for sig in (
+            "verify you are human",
+            "just a moment",
+            "cf-turnstile",
+            "checking your browser",
+            "captcha",
+            "too many requests",
+            "error 429",
+        ):
+            if sig in snippet:
+                self.trigger_antibot_pause(f"Reto anti-bot / límite detectado ({sig})", url=url)
+                return self.pause_reason
+        return None
+
+    async def _wait_4phase_once(
+        self,
+        ws,
+        anchor_js: str,
+        timeout_s: float,
+        quiet_ms: int,
+    ) -> Dict[str, Any]:
+        """Ejecuta Fases 1 (sin spinners), 2 (ancla real) y 3 (quietud DOM/red continua)."""
+        wait_ms = max(4000, int(timeout_s * 1000))
+        q_ms = max(1000, min(2000, int(quiet_ms)))
+        expr = f"""
+        (async () => {{
+          const deadline = Date.now() + {wait_ms};
+          const quietTarget = {q_ms};
+
+          const hasLoader = () => {{
+            const els = document.querySelectorAll(
+              '[role="progressbar"], [aria-busy="true"], [class*="spinner" i], [class*="skeleton" i], [class*="shimmer" i], [data-testid*="skeleton" i]'
+            );
+            for (const el of els) {{
+              if (!el || !el.offsetParent) continue;
+              const r = el.getBoundingClientRect();
+              if (r.width >= 16 && r.height >= 12) return true;
+            }}
+            return false;
+          }};
+
+          const checkAnchor = () => {{
+            try {{
+              return Boolean((() => {{ {anchor_js} }})());
+            }} catch (e) {{
+              return false;
+            }}
+          }};
+
+          // Fases 1 y 2: esperar fin de indicadores de carga + aparición de anclas reales
+          let anchored = false;
+          while (Date.now() < deadline) {{
+            if (document.readyState !== 'loading' && !hasLoader() && checkAnchor()) {{
+              anchored = true;
+              break;
+            }}
+            await new Promise(r => setTimeout(r, 250));
+          }}
+          if (!anchored) {{
+            return {{ ok: false, phase: 'ANCHOR_TIMEOUT', hasLoader: hasLoader(), anchorOk: checkAnchor() }};
+          }}
+
+          // Fase 3: quietud de red y ausencia de mutaciones DOM continuas (1–2s), tope seguro 4s
+          const quietDeadline = Math.min(deadline + 3000, Date.now() + 4000);
+          let lastActivity = Date.now();
+          let lastResCount = (performance && performance.getEntriesByType)
+            ? performance.getEntriesByType('resource').length
+            : 0;
+          let observer = null;
+          try {{
+            observer = new MutationObserver((muts) => {{
+              const significant = muts.some(m => m.addedNodes.length > 0 || m.removedNodes.length > 0);
+              if (significant) lastActivity = Date.now();
+            }});
+            if (document.body) {{
+              observer.observe(document.body, {{ childList: true, subtree: true }});
+            }}
+          }} catch (e) {{}}
+
+          while (Date.now() < quietDeadline) {{
+            const resCount = (performance && performance.getEntriesByType)
+              ? performance.getEntriesByType('resource').length
+              : lastResCount;
+            if (resCount !== lastResCount) {{
+              lastResCount = resCount;
+              lastActivity = Date.now();
+            }}
+            if ((Date.now() - lastActivity) >= quietTarget && !hasLoader()) {{
+              break;
+            }}
+            await new Promise(r => setTimeout(r, 150));
+          }}
+          if (observer) observer.disconnect();
+          return {{ ok: true, phase: 'QUIET_OK', waitedMs: Date.now() - (deadline - {wait_ms}) }};
+        }})()
+        """
+        res = await self._cdp_call(
+            ws,
+            "Runtime.evaluate",
+            {"expression": expr, "awaitPromise": True, "returnByValue": True},
+            timeout_s=timeout_s + 10.0,
+        )
+        val = (res.get("result") or {}).get("value")
+        return val if isinstance(val, dict) else {"ok": False, "phase": "EVAL_ERROR"}
+
+    async def wait_and_eval_4phase(
         self,
         url: str,
-        script_fn_body: str,
-        wait_s: float = 2.5,
-        timeout_s: float = 35.0,
+        anchor_js: str,
+        extract_js: str,
+        timeout_s: float = 20.0,
+        quiet_ms: int = 1300,
         navigate: bool = True,
     ) -> Dict[str, Any]:
-        """Navega (opcional) en la única pestaña reciclada, verifica anti-bot y evalúa script async."""
+        """Navega en la única pestaña reciclada aplicando las 4 fases obligatorias + 1 recarga controlada."""
         if not WEBSOCKETS_AVAILABLE:
             return {"ok": False, "error": "Módulo websockets no disponible."}
         async with self._lock:
@@ -227,45 +344,57 @@ class IsolatedCDPBrowser:
                             ws,
                             "Runtime.evaluate",
                             {"expression": "location.href", "returnByValue": True},
+                            timeout_s=8.0,
                         )
                         cur_url = str(((cur_res.get("result") or {}).get("value") or ""))
                         if cur_url and cur_url.rstrip("/") == url.rstrip("/"):
                             should_nav = False
                     if should_nav:
                         await self._cdp_call(ws, "Page.navigate", {"url": url})
-                        await asyncio.sleep(wait_s)
+                        await asyncio.sleep(0.4)
 
-                    check = await self._cdp_call(
-                        ws,
-                        "Runtime.evaluate",
-                        {
-                            "expression": "document.body ? document.body.innerText.slice(0, 1800) : ''",
-                            "returnByValue": True,
-                        },
-                    )
-                    snippet = str(((check.get("result") or {}).get("value") or "")).lower()
-                    if any(
-                        sig in snippet
-                        for sig in (
-                            "verify you are human",
-                            "just a moment",
-                            "cf-turnstile",
-                            "checking your browser",
-                            "captcha",
-                        )
-                    ):
-                        self.trigger_antibot_pause("Desafío Cloudflare/CAPTCHA detectado", url=url)
-                        return {"ok": False, "antibot": True, "error": self.pause_reason}
+                    # Verificar anti-bot antes de esperar anclas
+                    ab = await self._detect_antibot(ws, url)
+                    if ab:
+                        return {"ok": False, "antibot": True, "error": ab}
 
+                    # Fases 1–3 (intento inicial)
+                    w_res = await self._wait_4phase_once(ws, anchor_js, timeout_s=timeout_s, quiet_ms=quiet_ms)
+                    reloaded = False
+                    if not w_res.get("ok"):
+                        # Verificar si apareció anti-bot durante la espera
+                        ab2 = await self._detect_antibot(ws, url)
+                        if ab2:
+                            return {"ok": False, "antibot": True, "error": ab2}
+                        # Fase 4: 1 única recarga controlada
+                        reloaded = True
+                        self.last_log = f"Timeout de anclas en {url}; ejecutando recarga única controlada…"
+                        await self._cdp_call(ws, "Page.reload", {"ignoreCache": True})
+                        await asyncio.sleep(0.5)
+                        ab3 = await self._detect_antibot(ws, url)
+                        if ab3:
+                            return {"ok": False, "antibot": True, "error": ab3}
+                        w_res = await self._wait_4phase_once(ws, anchor_js, timeout_s=timeout_s, quiet_ms=quiet_ms)
+                        if not w_res.get("ok"):
+                            self.state = "IDLE"
+                            self.last_log = f"TIMEOUT_CARGA tras recarga única en {url}"
+                            return {
+                                "ok": False,
+                                "timeout": True,
+                                "reloaded": True,
+                                "error": f"TIMEOUT_CARGA: las anclas reales no aparecieron tras recarga controlada ({timeout_s:.0f}s).",
+                            }
+
+                    # Evaluar extracción una vez el DOM está listo y quieto
                     res = await self._cdp_call(
                         ws,
                         "Runtime.evaluate",
                         {
-                            "expression": script_fn_body,
+                            "expression": extract_js,
                             "awaitPromise": True,
                             "returnByValue": True,
                         },
-                        timeout_s=timeout_s,
+                        timeout_s=45.0,
                     )
                     if res.get("exceptionDetails"):
                         exc_desc = (
@@ -288,11 +417,30 @@ class IsolatedCDPBrowser:
                             self.last_log = f"Purga de RAM ejecutada ({self.last_ram_mb:.0f} MB)."
 
                     self.state = "IDLE"
-                    return {"ok": True, "value": val}
+                    return {"ok": True, "value": val, "reloaded": reloaded, "wait_info": w_res}
             except Exception as exc:
                 self.state = "ERROR"
                 self.last_log = f"Error CDP: {exc}"
                 return {"ok": False, "error": str(exc)}
+
+    async def run_tab_script(
+        self,
+        url: str,
+        script_fn_body: str,
+        wait_s: float = 2.5,
+        timeout_s: float = 35.0,
+        navigate: bool = True,
+    ) -> Dict[str, Any]:
+        """Wrapper compatible que aplica espera mínima de DOM listo + quietud vía wait_and_eval_4phase."""
+        anchor = "return Boolean(document.body && document.body.innerText && document.body.innerText.trim().length > 20);"
+        return await self.wait_and_eval_4phase(
+            url=url,
+            anchor_js=anchor,
+            extract_js=script_fn_body,
+            timeout_s=min(25.0, max(15.0, timeout_s - 10.0)),
+            quiet_ms=1100,
+            navigate=navigate,
+        )
 
     async def navigate_and_eval(self, url: str, js_expr: str, wait_s: float = 2.0) -> Dict[str, Any]:
         """Navega en la única pestaña reciclada, verifica anti-bot y evalúa JS en el DOM."""

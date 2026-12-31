@@ -13,7 +13,10 @@ from fastapi.staticfiles import StaticFiles
 from automation.browser_worker import browser_worker
 from automation.cdp_browser import cdp_browser
 from automation.connectors import fetch_agenda, run_serial_reaudit
-from automation.sofascore_triunfobet import fetch_sofascore_calendar_cdp
+from automation.sofascore_triunfobet import (
+    fetch_settlement_stats_cdp,
+    fetch_sofascore_calendar_cdp,
+)
 from pydantic import BaseModel
 
 from database import (
@@ -193,10 +196,10 @@ async def reaudit_match(match_id: str) -> Dict[str, Any]:
     existing = get_match_detail(match_id)
     if not existing:
         raise HTTPException(status_code=404, detail="Partido no encontrado.")
-    if existing["estado_partido"] == "EN VIVO":
+    if existing["estado_partido"] in ("EN VIVO", "FINALIZADO"):
         raise HTTPException(
             status_code=409,
-            detail="El partido ya está EN VIVO; re-auditoría pre-partido deshabilitada.",
+            detail=f"El partido ya está {existing['estado_partido']}; re-auditoría pre-partido deshabilitada.",
         )
     updated = await run_serial_reaudit(match_id, reason_tag="Re-auditoría")
     if not updated:
@@ -293,13 +296,16 @@ async def calendar_action(payload: CalendarFetchRequest) -> Dict[str, Any]:
 
 @app.post("/api/actions/audit-all")
 async def audit_all_action(payload: BatchAuditRequest) -> Dict[str, Any]:
-    matches = list_matches_by_date(payload.date)
+    matches = sorted(
+        list_matches_by_date(payload.date),
+        key=lambda x: str(x.get("kickoff_iso") or ""),
+    )
     targets = []
     skipped = 0
     for m in matches:
         if payload.match_ids and m["id"] not in payload.match_ids:
             continue
-        if m["estado_partido"] == "EN VIVO":
+        if m["estado_partido"] in ("EN VIVO", "FINALIZADO"):
             skipped += 1
             continue
         if not payload.force_reaudit and m["estado_auditoria"] == "LISTO":
@@ -367,7 +373,16 @@ async def settle_action(
     date: Optional[str] = Query(default=None),
 ) -> Dict[str, Any]:
     target_date = date or dt.date.today().isoformat()
-    await refresh_live_scores_for_date(target_date)
+    settings = get_settings()
+    use_cdp = (settings.get("data_source_mode") == "cdp_sofascore_triunfobet") or (
+        await cdp_browser.is_alive()
+    )
+    if use_cdp:
+        cdp_res = await fetch_settlement_stats_cdp(target_date)
+        if not cdp_res.get("ok") and not cdp_res.get("antibot"):
+            await refresh_live_scores_for_date(target_date)
+    else:
+        await refresh_live_scores_for_date(target_date)
     req = payload or SettlementRequest()
     return settle_matches(
         date=target_date,

@@ -311,6 +311,9 @@ def save_audit_pass(
     pass_label: Optional[str] = None,
     created_at_override: Optional[str] = None,
     force_match_status: Optional[str] = None,
+    override_audit_status: Optional[str] = None,
+    override_calidad: Optional[str] = None,
+    override_match_detail: Optional[str] = None,
 ) -> Dict[str, Any]:
     """Ejecuta el motor matemático, persiste partido + pasada y calcula Diff."""
     mid = match_id or m.match_id or str(uuid.uuid4())[:12]
@@ -328,6 +331,7 @@ def save_audit_pass(
 
     pair_res = match_pair(home, away, m.operator_match_name, m.fecha_hora, m.liga)
     match_status = force_match_status or pair_res["status"]
+    match_detail = override_match_detail or pair_res["reason"]
 
     now_iso = created_at_override or dt.datetime.now().isoformat(timespec="seconds")
     now_hhmm = now_iso[11:16] if len(now_iso) >= 16 else "00:00"
@@ -335,6 +339,23 @@ def save_audit_pass(
     conn = get_conn()
     try:
         existing = conn.execute("SELECT * FROM matches WHERE id = ?", (mid,)).fetchone()
+        # Regla PDF §3.2: al importar cartelera, NO sobreescribir partidos ya auditados (LISTO)
+        if existing and override_audit_status == "PENDIENTE" and existing["estado_auditoria"] == "LISTO":
+            conn.execute(
+                """
+                UPDATE matches SET
+                    estado_partido = ?,
+                    marcador_final = COALESCE(?, marcador_final),
+                    logo_local = COALESCE(?, logo_local),
+                    logo_visita = COALESCE(?, logo_visita),
+                    updated_at = ?
+                WHERE id = ?
+                """,
+                (m.estado_partido, m.marcador_final, m.logo_local, m.logo_visita, now_iso, mid),
+            )
+            conn.commit()
+            return get_match_detail(mid)  # type: ignore[return-value]
+
         prev_pass_row = conn.execute(
             "SELECT * FROM audit_passes WHERE match_id = ? ORDER BY pass_number DESC LIMIT 1",
             (mid,),
@@ -360,14 +381,17 @@ def save_audit_pass(
         pass_id = str(uuid.uuid4())[:12]
 
         # Estado de auditoría / semáforo
-        calidad = report["calidad"]
-        cambio_flag = 1 if diff.get("critical_change") else 0
+        calidad = override_calidad or report["calidad"]
+        cambio_flag = 1 if (diff.get("critical_change") and override_audit_status != "PENDIENTE") else 0
         cambio_motivo = diff.get("summary") if cambio_flag else None
-        estado_auditoria = (
-            "REVISAR"
-            if (match_status == "REVISAR_MATCH" or cambio_flag and calidad == "REVISAR")
-            else ("LISTO" if calidad in ("CALIDAD A", "CALIDAD B", "SIN PICK") else calidad)
-        )
+        if override_audit_status:
+            estado_auditoria = override_audit_status
+        else:
+            estado_auditoria = (
+                "REVISAR"
+                if (match_status == "REVISAR_MATCH" or cambio_flag and calidad == "REVISAR")
+                else ("LISTO" if calidad in ("CALIDAD A", "CALIDAD B", "SIN PICK") else calidad)
+            )
 
         # Preservar cuota inicial
         cuota_inicial = (
@@ -404,7 +428,7 @@ def save_audit_pass(
                     m.liga, m.league_tag, m.partido,
                     home, away, m.operator_match_name,
                     m.estado_partido, estado_auditoria, calidad,
-                    match_status, pair_res["reason"],
+                    match_status, match_detail,
                     m.alineaciones.estado,
                     cambio_flag,
                     cambio_flag, cambio_motivo,
@@ -435,7 +459,7 @@ def save_audit_pass(
                     mid, match_date, m.fecha_hora, kickoff_hhmm, m.liga, m.league_tag,
                     m.partido, home, away, m.operator_match_name,
                     m.estado_partido, estado_auditoria, calidad,
-                    match_status, pair_res["reason"], m.alineaciones.estado,
+                    match_status, match_detail, m.alineaciones.estado,
                     cambio_flag, cambio_motivo,
                     cuota_inicial, mp_cuota, "PENDIENTE_CIERRE",
                     m.marcador_final, m.corners_finales, m.tarjetas_finales,
@@ -597,6 +621,60 @@ def ack_change_badge(match_id: str) -> Optional[Dict[str, Any]]:
     finally:
         conn.close()
     return get_match_detail(match_id)
+
+
+def mark_match_reaudit(
+    match_id: str,
+    reason: str,
+    code: str = "REAUDITAR",
+) -> Optional[Dict[str, Any]]:
+    """Marca un partido como REAUDITAR sin destruir sus datos previos ni detener la cola."""
+    now_iso = dt.datetime.now().isoformat(timespec="seconds")
+    conn = get_conn()
+    try:
+        conn.execute(
+            """
+            UPDATE matches SET
+                estado_auditoria = 'REAUDITAR',
+                semaforo_calidad = 'REAUDITAR',
+                emparejamiento_detalle = ?,
+                updated_at = ?
+            WHERE id = ?
+            """,
+            (f"[{code}] {reason}", now_iso, match_id),
+        )
+        conn.commit()
+    finally:
+        conn.close()
+    return get_match_detail(match_id)
+
+
+def update_settlement_stats(
+    match_id: str,
+    marcador_final: Optional[str] = None,
+    corners_finales: Optional[int] = None,
+    tarjetas_finales: Optional[int] = None,
+    estado_partido: Optional[str] = None,
+) -> None:
+    """Persiste marcador y estadísticas finales reales sin corromper métricas aún no publicadas."""
+    now_iso = dt.datetime.now().isoformat(timespec="seconds")
+    conn = get_conn()
+    try:
+        conn.execute(
+            """
+            UPDATE matches SET
+                marcador_final = COALESCE(?, marcador_final),
+                corners_finales = COALESCE(?, corners_finales),
+                tarjetas_finales = COALESCE(?, tarjetas_finales),
+                estado_partido = COALESCE(?, estado_partido),
+                updated_at = ?
+            WHERE id = ?
+            """,
+            (marcador_final, corners_finales, tarjetas_finales, estado_partido, now_iso, match_id),
+        )
+        conn.commit()
+    finally:
+        conn.close()
 
 
 def resolve_match_entity(match_id: str, status: str = "MATCH_CONFIRMADO", detail: str = "") -> Optional[Dict[str, Any]]:
@@ -1146,9 +1224,15 @@ def get_exceptions() -> Dict[str, Any]:
         if item["estado_emparejamiento"] == "REVISAR_MATCH":
             name_conflicts.append(item)
         if item["estado_auditoria"] in ("REVISAR", "REAUDITAR") or item["semaforo_calidad"] in ("REVISAR", "REAUDITAR"):
-            code = "FALTA_MERCADO" if item["semaforo_calidad"] == "REVISAR" else "TEXTO_TRUNCADO"
-            if item["estado_emparejamiento"] == "REVISAR_MATCH":
+            det = str(item["emparejamiento_detalle"] or "")
+            if det.startswith("[") and "]" in det:
+                code = det[1:det.index("]")].strip() or "REAUDITAR"
+            elif item["estado_emparejamiento"] == "REVISAR_MATCH":
                 code = "CONFLICTO_NOMBRE"
+            elif item["semaforo_calidad"] == "REVISAR":
+                code = "FALTA_MERCADO"
+            else:
+                code = "REAUDITAR"
             data_failures.append(
                 {
                     "id": item["id"],

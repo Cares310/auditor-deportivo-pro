@@ -422,9 +422,14 @@ function App() {
   };
 
   const handleAuditAll = async () => {
-    const queue = allMatches.filter(
-      (m) => m.estado_partido !== 'EN VIVO' && (forceGlobal || m.estado_auditoria !== 'LISTO')
-    );
+    const queue = allMatches
+      .filter(
+        (m) =>
+          m.estado_partido !== 'EN VIVO' &&
+          m.estado_partido !== 'FINALIZADO' &&
+          (forceGlobal || m.estado_auditoria !== 'LISTO')
+      )
+      .sort((a, b) => (a.kickoff_iso || '').localeCompare(b.kickoff_iso || ''));
     if (!queue.length) {
       notify('No hay partidos pendientes para auditar. Marca "Forzar re-auditoría global" para reconstruir.', 'info');
       return;
@@ -808,6 +813,8 @@ function App() {
                   onRetryMatch={handleReaudit}
                   onOpenBrowser={handleOpenBrowser}
                   busyId={busyId}
+                  systemStatus={systemStatus}
+                  onResumeSystem={handleResumeSystem}
                 />
               )}
 

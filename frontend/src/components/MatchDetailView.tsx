@@ -81,6 +81,8 @@ export const MatchDetailView: React.FC<MatchDetailViewProps> = ({
   const ia = match.report.input_snapshot?.sofascore_ia || {};
   const p1x2 = ia.prob_1x2 || { '1': 0.34, X: 0.33, '2': 0.33 };
   const isLive = match.estado_partido === 'EN VIVO';
+  const isFinished = match.estado_partido === 'FINALIZADO';
+  const blockReaudit = isLive || isFinished;
 
   return (
     <div className="space-y-4">
@@ -105,14 +107,14 @@ export const MatchDetailView: React.FC<MatchDetailViewProps> = ({
             </button>
           )}
           <button
-            disabled={isLive || busy}
+            disabled={blockReaudit || busy}
             onClick={() => setShowOddsEdit((v) => !v)}
             className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#16202A] hover:bg-[#1B2733] border border-[#243240] text-xs font-semibold text-[#2DD4BF] cursor-pointer disabled:opacity-40"
           >
             {showOddsEdit ? 'Cerrar Cuotas' : 'Cargar Cuotas TriunfoBet'}
           </button>
           <button
-            disabled={isLive || busy}
+            disabled={blockReaudit || busy}
             onClick={() => onReaudit(match.id)}
             className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#27A995] hover:bg-[#2DD4BF] text-xs font-semibold text-white cursor-pointer disabled:opacity-40"
           >

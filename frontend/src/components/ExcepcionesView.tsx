@@ -1,6 +1,6 @@
 import React, { useState } from 'react';
-import { AlertTriangle, CheckCircle2, ExternalLink, Link2, RotateCw } from 'lucide-react';
-import { ExceptionsResponse } from '../types';
+import { AlertTriangle, CheckCircle2, ExternalLink, Link2, RotateCw, ShieldAlert } from 'lucide-react';
+import { ExceptionsResponse, SystemStatus } from '../types';
 
 interface ExcepcionesViewProps {
   exceptions: ExceptionsResponse | null;
@@ -8,6 +8,8 @@ interface ExcepcionesViewProps {
   onRetryMatch: (id: string) => void;
   onOpenBrowser: () => void;
   busyId: string | null;
+  systemStatus?: SystemStatus | null;
+  onResumeSystem?: () => void;
 }
 
 export const ExcepcionesView: React.FC<ExcepcionesViewProps> = ({
@@ -16,23 +18,61 @@ export const ExcepcionesView: React.FC<ExcepcionesViewProps> = ({
   onRetryMatch,
   onOpenBrowser,
   busyId,
+  systemStatus,
+  onResumeSystem,
 }) => {
   const [inputs, setInputs] = useState<Record<string, string>>({});
+  const isAntibot = systemStatus?.state === 'PAUSADO_ANTIBOT';
+
+  const antibotPanel = isAntibot ? (
+    <section className="rounded-xl bg-amber-500/10 border border-amber-500/40 p-5 flex flex-wrap items-center justify-between gap-3">
+      <div className="flex items-start gap-3">
+        <ShieldAlert className="w-5 h-5 text-amber-400 shrink-0 mt-0.5" />
+        <div>
+          <h3 className="text-sm font-bold text-amber-200">PAUSADO_ANTIBOT — Intervención Requerida</h3>
+          <p className="text-xs text-amber-100/80 mt-0.5">
+            {systemStatus?.pause_reason || 'Se detectó un reto CAPTCHA/Cloudflare o límite HTTP 429.'} Resuélvelo manualmente en la ventana aislada antes de reanudar.
+          </p>
+        </div>
+      </div>
+      <div className="flex flex-wrap items-center gap-2">
+        <button
+          onClick={onOpenBrowser}
+          className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-[#0F171E] hover:bg-[#1B2733] border border-[#243240] text-xs font-semibold text-[#2DD4BF] cursor-pointer"
+        >
+          <ExternalLink className="w-3.5 h-3.5" />
+          Resolver en Navegador
+        </button>
+        {onResumeSystem && (
+          <button
+            onClick={onResumeSystem}
+            className="px-3.5 py-2 rounded-lg bg-amber-500 hover:bg-amber-400 text-slate-950 text-xs font-bold cursor-pointer"
+          >
+            Reanudar lote
+          </button>
+        )}
+      </div>
+    </section>
+  ) : null;
 
   if (!exceptions || exceptions.total === 0) {
     return (
-      <div className="rounded-xl bg-[#16202A] border border-emerald-500/30 p-10 text-center space-y-2">
-        <CheckCircle2 className="w-10 h-10 text-emerald-400 mx-auto" />
-        <h3 className="text-base font-bold text-white">Sistema en Orden</h3>
-        <p className="text-xs text-slate-400">
-          No hay conflictos de nombres (<code>REVISAR_MATCH</code>) ni retenciones de datos pendientes.
-        </p>
+      <div className="space-y-4">
+        {antibotPanel}
+        <div className="rounded-xl bg-[#16202A] border border-emerald-500/30 p-10 text-center space-y-2">
+          <CheckCircle2 className="w-10 h-10 text-emerald-400 mx-auto" />
+          <h3 className="text-base font-bold text-white">Sistema en Orden</h3>
+          <p className="text-xs text-slate-400">
+            No hay conflictos de nombres (<code>REVISAR_MATCH</code>) ni retenciones de datos pendientes.
+          </p>
+        </div>
       </div>
     );
   }
 
   return (
     <div className="space-y-5">
+      {antibotPanel}
       {/* Subsección 1: Conflictos de Nombres */}
       <section className="rounded-xl bg-[#16202A] border border-[#243240] p-5 space-y-3">
         <div className="flex items-center gap-2">
