@@ -13,7 +13,7 @@ import {
   UserX,
   Zap,
 } from 'lucide-react';
-import { MatchDetail } from '../types';
+import { MatchDetail, OddsUpdatePayload } from '../types';
 import { MarginPill, MatchStateBadge, QualityBadge, SettlementBadge } from './Badges';
 import { DiffHistoryPanel } from './DiffHistoryPanel';
 import { PoissonHeatmap } from './PoissonHeatmap';
@@ -26,6 +26,7 @@ interface MatchDetailViewProps {
   onAckChange: (id: string) => void;
   onScanRadar: (id: string) => void;
   onApplyRadarVeto: (id: string, vetoTipo: string, motivo: string) => void;
+  onUpdateOdds: (id: string, payload: OddsUpdatePayload) => void;
   radarBusy: boolean;
   busy: boolean;
 }
@@ -53,11 +54,21 @@ export const MatchDetailView: React.FC<MatchDetailViewProps> = ({
   onAckChange,
   onScanRadar,
   onApplyRadarVeto,
+  onUpdateOdds,
   radarBusy,
   busy,
 }) => {
   const [showNoise, setShowNoise] = useState(false);
+  const [showOddsEdit, setShowOddsEdit] = useState(false);
   const r8 = match.report.reporte_8_bloques;
+  const tbSnap = match.report.input_snapshot?.triunfobet || {};
+  const [o1, setO1] = useState(String(tbSnap['1x2']?.['1'] || tbSnap.odds_1x2?.['1'] || ''));
+  const [oX, setOX] = useState(String(tbSnap['1x2']?.X || tbSnap.odds_1x2?.X || ''));
+  const [o2, setO2] = useState(String(tbSnap['1x2']?.['2'] || tbSnap.odds_1x2?.['2'] || ''));
+  const [bSi, setBSi] = useState(String(tbSnap.btts?.Si || tbSnap.btts?.['Sí'] || ''));
+  const [bNo, setBNo] = useState(String(tbSnap.btts?.No || ''));
+  const [ov25, setOv25] = useState(String(tbSnap.goles_ou?.['2.5']?.[0] || ''));
+  const [un25, setUn25] = useState(String(tbSnap.goles_ou?.['2.5']?.[1] || ''));
   const b1 = r8.bloque_1_legibilidad;
   const b2 = r8.bloque_2_contexto;
   const b3 = r8.bloque_3_coherencia;
@@ -94,6 +105,13 @@ export const MatchDetailView: React.FC<MatchDetailViewProps> = ({
           )}
           <button
             disabled={isLive || busy}
+            onClick={() => setShowOddsEdit((v) => !v)}
+            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#16202A] hover:bg-[#1B2733] border border-[#243240] text-xs font-semibold text-[#2DD4BF] cursor-pointer disabled:opacity-40"
+          >
+            {showOddsEdit ? 'Cerrar Cuotas' : 'Cargar Cuotas TriunfoBet'}
+          </button>
+          <button
+            disabled={isLive || busy}
             onClick={() => onReaudit(match.id)}
             className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#27A995] hover:bg-[#2DD4BF] text-xs font-semibold text-white cursor-pointer disabled:opacity-40"
           >
@@ -102,6 +120,62 @@ export const MatchDetailView: React.FC<MatchDetailViewProps> = ({
           </button>
         </div>
       </div>
+
+      {showOddsEdit && (
+        <div className="rounded-xl border border-[#2DD4BF]/40 bg-[#16202A] p-4 space-y-3">
+          <div className="text-xs font-bold text-[#2DD4BF]">
+            Actualizar Cuotas Verificadas de TriunfoBet (recalcula los 8 Bloques + Diff)
+          </div>
+          <div className="grid grid-cols-2 sm:grid-cols-4 lg:grid-cols-7 gap-2.5 text-xs">
+            {[
+              { label: 'Cuota 1', val: o1, set: setO1 },
+              { label: 'Cuota X', val: oX, set: setOX },
+              { label: 'Cuota 2', val: o2, set: setO2 },
+              { label: 'BTTS Sí', val: bSi, set: setBSi },
+              { label: 'BTTS No', val: bNo, set: setBNo },
+              { label: 'Over 2.5', val: ov25, set: setOv25 },
+              { label: 'Under 2.5', val: un25, set: setUn25 },
+            ].map((f) => (
+              <label key={f.label} className="block">
+                <span className="text-[10px] text-slate-400 uppercase">{f.label}</span>
+                <input
+                  value={f.val}
+                  onChange={(e) => f.set(e.target.value)}
+                  placeholder="ej. 1.85"
+                  className="mt-1 w-full px-2.5 py-1.5 rounded-lg bg-[#0F171E] border border-[#243240] text-white tabular-nums focus:outline-none focus:border-[#2DD4BF]"
+                />
+              </label>
+            ))}
+          </div>
+          <div className="flex justify-end gap-2">
+            <button
+              onClick={() => setShowOddsEdit(false)}
+              className="px-3 py-1.5 rounded-lg bg-[#0F171E] text-xs text-slate-300 cursor-pointer"
+            >
+              Cancelar
+            </button>
+            <button
+              onClick={() => {
+                const payload: OddsUpdatePayload = {
+                  fuente: 'Triunfobet',
+                  odds_1x2: { '1': Number(o1), X: Number(oX), '2': Number(o2) },
+                };
+                if (Number(bSi) > 1 && Number(bNo) > 1) {
+                  payload.btts = { Si: Number(bSi), No: Number(bNo) };
+                }
+                if (Number(ov25) > 1 && Number(un25) > 1) {
+                  payload.goles_ou = { '2.5': [Number(ov25), Number(un25)] };
+                }
+                onUpdateOdds(match.id, payload);
+                setShowOddsEdit(false);
+              }}
+              className="px-3.5 py-1.5 rounded-lg bg-[#27A995] hover:bg-[#2DD4BF] hover:text-slate-950 text-xs font-bold text-white cursor-pointer"
+            >
+              Guardar y Recalcular
+            </button>
+          </div>
+        </div>
+      )}
 
       {/* Sofascore Pro Hero Header */}
       <section className="rounded-xl border border-[#243240] bg-gradient-to-br from-[#182430] via-[#16202A] to-[#0F171E] p-5 shadow-2xl">

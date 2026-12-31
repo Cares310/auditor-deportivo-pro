@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from 'react';
-import { Bell, Calendar, Search, ShieldAlert } from 'lucide-react';
+import { Bell, Calendar, DownloadCloud, Search, ShieldAlert } from 'lucide-react';
 import { SystemStatus } from '../types';
 
 interface TopHeaderProps {
@@ -13,6 +13,8 @@ interface TopHeaderProps {
   onLeagueChange: (lg: string) => void;
   alertCount: number;
   onClickBell: () => void;
+  onClickUpdate: () => void;
+  hasUpdate: boolean;
   systemStatus: SystemStatus | null;
   onResumeSystem: () => void;
 }
@@ -28,6 +30,8 @@ export const TopHeader: React.FC<TopHeaderProps> = ({
   onLeagueChange,
   alertCount,
   onClickBell,
+  onClickUpdate,
+  hasUpdate,
   systemStatus,
   onResumeSystem,
 }) => {
@@ -126,6 +130,20 @@ export const TopHeader: React.FC<TopHeaderProps> = ({
             {alertCount > 0 && (
               <span className="absolute top-1.5 right-1.5 w-2 h-2 rounded-full bg-rose-500 ring-2 ring-[#141D26]" />
             )}
+          </button>
+
+          <button
+            onClick={onClickUpdate}
+            className={`relative inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full border text-[11px] font-semibold transition-colors cursor-pointer ${
+              hasUpdate
+                ? 'bg-[#27A995]/20 border-[#2DD4BF] text-[#5EEAD4] hover:bg-[#27A995]/30'
+                : 'bg-[#0F171E] border-[#243240] text-slate-300 hover:bg-[#1B2733]'
+            }`}
+            title="Buscar o descargar actualización desde GitHub Releases"
+          >
+            <DownloadCloud className="w-3.5 h-3.5" />
+            <span>Actualizar</span>
+            {hasUpdate && <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 animate-pulse" />}
           </button>
 
           {systemStatus?.state === 'PAUSADO_ANTIBOT' ? (

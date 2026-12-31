@@ -1,16 +1,17 @@
 import React, { useEffect, useState } from 'react';
-import { ExternalLink, Link2, Plus, Save, Search, Sliders, Trash2 } from 'lucide-react';
+import { DownloadCloud, ExternalLink, Link2, Plus, Save, Search, Sliders, Trash2 } from 'lucide-react';
 import { AppSettings } from '../types';
 
 const ALL_LEAGUES = [
-  { tag: 'ENG-PL', name: 'Premier League' },
-  { tag: 'ENG-CH', name: 'Championship' },
-  { tag: 'ESP-L1', name: 'LaLiga' },
-  { tag: 'ITA-SA', name: 'Serie A' },
-  { tag: 'FRA-L1', name: 'Ligue 1' },
-  { tag: 'POR-L1', name: 'Liga Portugal' },
-  { tag: 'GER-BL', name: 'Bundesliga' },
-  { tag: 'ARG-LP', name: 'Liga Profesional' },
+  { tag: 'ENG-PL', country: 'Inglaterra', name: 'Premier League' },
+  { tag: 'ENG-CH', country: 'Inglaterra', name: 'Championship' },
+  { tag: 'ENG-FA', country: 'Inglaterra', name: 'FA Cup' },
+  { tag: 'FRA-L1', country: 'Francia', name: 'Ligue 1' },
+  { tag: 'ITA-SA', country: 'Italia', name: 'Serie A' },
+  { tag: 'ESP-L1', country: 'España', name: 'LaLiga' },
+  { tag: 'POR-L1', country: 'Portugal', name: 'Liga Portugal Betclic' },
+  { tag: 'MEX-LMX', country: 'México', name: 'Liga MX' },
+  { tag: 'GER-BL', country: 'Alemania', name: 'Bundesliga' },
 ];
 
 interface ConfiguracionViewProps {
@@ -20,6 +21,7 @@ interface ConfiguracionViewProps {
   onAddAlias: (canonical: string, alias: string) => void;
   onDeleteAlias: (key: string) => void;
   onOpenBrowser: () => void;
+  onOpenUpdater: () => void;
 }
 
 export const ConfiguracionView: React.FC<ConfiguracionViewProps> = ({
@@ -29,6 +31,7 @@ export const ConfiguracionView: React.FC<ConfiguracionViewProps> = ({
   onAddAlias,
   onDeleteAlias,
   onOpenBrowser,
+  onOpenUpdater,
 }) => {
   const [form, setForm] = useState<AppSettings>(settings);
   const [aliasSearch, setAliasSearch] = useState('');
@@ -70,7 +73,7 @@ export const ConfiguracionView: React.FC<ConfiguracionViewProps> = ({
           </button>
         </div>
 
-        <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2.5">
           {ALL_LEAGUES.map((lg) => {
             const on = form.active_leagues.includes(lg.tag);
             return (
@@ -83,7 +86,10 @@ export const ConfiguracionView: React.FC<ConfiguracionViewProps> = ({
                     : 'bg-[#0F171E] border-[#243240] text-slate-400 hover:text-slate-200'
                 }`}
               >
-                <span className="truncate font-medium">{lg.name}</span>
+                <span className="text-left truncate">
+                  <span className="block text-[10px] text-slate-400 leading-none">{lg.country}</span>
+                  <span className="font-semibold block mt-0.5 truncate">{lg.name}</span>
+                </span>
                 <span
                   className={`w-7 h-4 rounded-full p-0.5 transition-colors shrink-0 ml-2 ${
                     on ? 'bg-[#27A995]' : 'bg-slate-700'
@@ -99,6 +105,31 @@ export const ConfiguracionView: React.FC<ConfiguracionViewProps> = ({
             );
           })}
         </div>
+      </section>
+
+      {/* Actualizaciones (GitHub) */}
+      <section className="rounded-xl bg-[#16202A] border border-[#243240] p-5 space-y-3">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div className="flex items-center gap-2">
+            <DownloadCloud className="w-4 h-4 text-[#2DD4BF]" />
+            <h3 className="text-sm font-bold text-white">Actualizaciones desde GitHub (1 clic)</h3>
+          </div>
+          <button
+            onClick={onOpenUpdater}
+            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#27A995] hover:bg-[#2DD4BF] hover:text-slate-950 text-xs font-bold text-white cursor-pointer"
+          >
+            <DownloadCloud className="w-3.5 h-3.5" />
+            Buscar / Instalar Actualización
+          </button>
+        </div>
+        <label className="block text-xs">
+          <span className="text-slate-400">Link del repositorio de actualizaciones:</span>
+          <input
+            value={form.update_repo_url || 'https://github.com/Cares310/auditor-deportivo-pro'}
+            onChange={(e) => setForm({ ...form, update_repo_url: e.target.value })}
+            className="mt-1 w-full px-3 py-2 rounded-lg bg-[#0F171E] border border-[#243240] text-[#2DD4BF] font-mono text-[11px] focus:outline-none focus:border-[#2DD4BF]"
+          />
+        </label>
       </section>
 
       {/* 2. Parámetros Analíticos y Anti-Bot */}

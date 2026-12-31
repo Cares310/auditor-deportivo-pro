@@ -345,4 +345,35 @@ export interface AppSettings {
   jitter_min_s: number;
   jitter_max_s: number;
   recycle_every_matches: number;
+  update_repo_url?: string;
+}
+
+export interface LeagueCatalogItem {
+  tag: string;
+  country: string;
+  name: string;
+  espn_slug: string;
+}
+
+export interface UpdateInfo {
+  ok: boolean;
+  current_version: string;
+  latest_version: string;
+  tag_name?: string;
+  has_update: boolean;
+  repo_url: string;
+  release_url: string;
+  download_url: string | null;
+  asset_name: string | null;
+  asset_size_mb?: number | null;
+  release_notes: string;
+  error?: string;
+}
+
+export interface OddsUpdatePayload {
+  fuente?: string;
+  odds_1x2?: Record<string, number>;
+  btts?: Record<string, number>;
+  goles_ou?: Record<string, [number, number]>;
+  bet_builder_cuota_real?: number | null;
 }

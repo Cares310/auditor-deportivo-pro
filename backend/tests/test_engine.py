@@ -14,6 +14,7 @@ if str(BACKEND_DIR) not in sys.path:
 from database import (
     apply_radar_veto,
     compute_pass_diff,
+    get_conn,
     get_dashboard_analytics,
     get_exceptions,
     get_history_balance,
@@ -24,9 +25,12 @@ from database import (
     save_settings,
     seed_initial_data,
     settle_matches,
+    update_match_odds,
 )
 from excel_exporter import export_date_excel
+from live_data import LEAGUE_CATALOG, american_to_decimal
 from matcher import delete_alias, match_entity, save_alias
+from updater import parse_version
 from math_engine import auditar_partido, calc_novig_dict, calcular_poisson, classify_margin
 from models import MatchInput
 from news_radar import classify_signal, parse_rss_xml
@@ -268,3 +272,35 @@ def test_v11_settings_aliases_analytics_history_exceptions():
     # Exceptions
     exc = get_exceptions()
     assert "name_conflicts" in exc and "data_failures" in exc
+
+
+def test_v12_leagues_updater_and_odds_edit():
+    assert len(LEAGUE_CATALOG) == 9
+    names = {lg["name"] for lg in LEAGUE_CATALOG}
+    assert {"Premier League", "Championship", "FA Cup", "Ligue 1", "Serie A", "LaLiga", "Liga Portugal Betclic", "Liga MX", "Bundesliga"}.issubset(names)
+
+    assert american_to_decimal("+240") == 3.40
+    assert american_to_decimal("-125") == 1.80
+    assert american_to_decimal("EVEN") == 2.00
+
+    assert parse_version("v1.2.0") > parse_version("1.1.0")
+    assert parse_version("1.2.0") == parse_version("v1.2")
+
+    # update_match_odds recalculates with Triunfobet source
+    init_db()
+    m = _fulham_arsenal_input()
+    m.match_id = "test-odds-edit"
+    m.triunfobet.fuente = "DraftKings (Referencia)"
+    save_audit_pass(m, match_id="test-odds-edit", pass_label="Ref")
+    ok, msg, updated = update_match_odds(
+        "test-odds-edit",
+        {"fuente": "Triunfobet", "odds_1x2": {"1": 6.33, "X": 4.00, "2": 1.55}},
+    )
+    assert ok is True and updated is not None
+    assert updated["report"]["reporte_8_bloques"]["bloque_1_legibilidad"]["fuente_autenticada"] is True
+    assert updated["semaforo_calidad"] == "CALIDAD A"
+    conn = get_conn()
+    conn.execute("DELETE FROM audit_passes WHERE match_id = ?", ("test-odds-edit",))
+    conn.execute("DELETE FROM matches WHERE id = ?", ("test-odds-edit",))
+    conn.commit()
+    conn.close()

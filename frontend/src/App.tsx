@@ -13,6 +13,7 @@ import { MaxivDeveloperCredit } from './components/MaxivDeveloperCredit';
 import { ResolveMatchModal } from './components/Modals';
 import { NavTab, Sidebar } from './components/Sidebar';
 import { TopHeader } from './components/TopHeader';
+import { UpdateModal } from './components/UpdateModal';
 import {
   AppSettings,
   DashboardAnalytics,
@@ -20,15 +21,18 @@ import {
   ExceptionsResponse,
   MatchDetail,
   MatchSummaryItem,
+  OddsUpdatePayload,
   SystemStatus,
+  UpdateInfo,
 } from './types';
 
 const DEFAULT_SETTINGS: AppSettings = {
-  active_leagues: ['ENG-PL', 'ENG-CH', 'ITA-SA', 'FRA-L1', 'POR-L1', 'ESP-L1'],
+  active_leagues: ['ENG-PL', 'ENG-CH', 'ENG-FA', 'FRA-L1', 'ITA-SA', 'ESP-L1', 'POR-L1', 'MEX-LMX', 'GER-BL'],
   odds_drift_threshold: 0.08,
   jitter_min_s: 2.5,
   jitter_max_s: 6.0,
   recycle_every_matches: 15,
+  update_repo_url: 'https://github.com/Cares310/auditor-deportivo-pro',
 };
 
 const IDLE_DOCK: DockState = {
@@ -64,6 +68,11 @@ function App() {
   const [showNewModal, setShowNewModal] = useState(false);
   const [resolveTarget, setResolveTarget] = useState<MatchSummaryItem | null>(null);
   const [dock, setDock] = useState<DockState>(IDLE_DOCK);
+  const [showUpdateModal, setShowUpdateModal] = useState(false);
+  const [updateInfo, setUpdateInfo] = useState<UpdateInfo | null>(null);
+  const [checkingUpdate, setCheckingUpdate] = useState(false);
+  const [applyingUpdate, setApplyingUpdate] = useState(false);
+  const [updateStatusMsg, setUpdateStatusMsg] = useState<string | null>(null);
   const stopFlag = useRef(false);
 
   const notify = useCallback((text: string, type: 'info' | 'error' | 'ok' = 'info') => {
@@ -100,6 +109,59 @@ function App() {
   useEffect(() => {
     loadAll(selectedDate, analyticsDays);
   }, [selectedDate, analyticsDays, loadAll]);
+
+  // Verificación silenciosa de actualizaciones al iniciar (estilo Soni3Laws)
+  useEffect(() => {
+    api.checkUpdate().then(setUpdateInfo).catch(() => {});
+  }, []);
+
+  const handleCheckUpdate = async () => {
+    setCheckingUpdate(true);
+    setUpdateStatusMsg(null);
+    try {
+      const info = await api.checkUpdate();
+      setUpdateInfo(info);
+      setUpdateStatusMsg(
+        info.has_update
+          ? `¡Nueva versión v${info.latest_version} disponible!`
+          : info.ok
+          ? 'Ya estás en la última versión.'
+          : info.error || 'No se pudo comprobar.'
+      );
+    } catch (e: any) {
+      setUpdateStatusMsg(e.message);
+    } finally {
+      setCheckingUpdate(false);
+    }
+  };
+
+  const handleApplyUpdate = async (downloadUrl: string) => {
+    setApplyingUpdate(true);
+    setUpdateStatusMsg('Descargando actualización desde GitHub Releases…');
+    try {
+      const res = await api.applyUpdate(downloadUrl);
+      setUpdateStatusMsg(res.message);
+      notify(res.message, res.ok ? 'ok' : 'error');
+    } catch (e: any) {
+      setUpdateStatusMsg(e.message);
+    } finally {
+      setApplyingUpdate(false);
+    }
+  };
+
+  const handleUpdateOdds = async (id: string, payload: OddsUpdatePayload) => {
+    setBusyId(id);
+    try {
+      const res = await api.updateMatchOdds(id, payload);
+      setActiveMatch(res.match);
+      await loadAll(selectedDate);
+      notify(res.message, 'ok');
+    } catch (e: any) {
+      notify(e.message || 'Error actualizando cuotas.', 'error');
+    } finally {
+      setBusyId(null);
+    }
+  };
 
   const allMatches = dayData?.matches || [];
 
@@ -438,6 +500,11 @@ function App() {
             setActiveTab('excepciones');
             setActiveMatch(null);
           }}
+          onClickUpdate={() => {
+            setShowUpdateModal(true);
+            handleCheckUpdate();
+          }}
+          hasUpdate={!!updateInfo?.has_update}
           systemStatus={systemStatus}
           onResumeSystem={handleResumeSystem}
         />
@@ -489,6 +556,7 @@ function App() {
               onAckChange={handleAckChange}
               onScanRadar={handleScanRadar}
               onApplyRadarVeto={handleApplyRadarVeto}
+              onUpdateOdds={handleUpdateOdds}
               radarBusy={radarBusy}
               busy={busyId === activeMatch.id}
             />
@@ -638,6 +706,10 @@ function App() {
                   onAddAlias={handleAddAlias}
                   onDeleteAlias={handleDeleteAlias}
                   onOpenBrowser={handleOpenBrowser}
+                  onOpenUpdater={() => {
+                    setShowUpdateModal(true);
+                    handleCheckUpdate();
+                  }}
                 />
               )}
             </>
@@ -682,6 +754,17 @@ function App() {
         match={resolveTarget}
         onClose={() => setResolveTarget(null)}
         onResolve={handleResolveMatch}
+      />
+
+      <UpdateModal
+        open={showUpdateModal}
+        info={updateInfo}
+        checking={checkingUpdate}
+        applying={applyingUpdate}
+        statusMsg={updateStatusMsg}
+        onClose={() => setShowUpdateModal(false)}
+        onCheck={handleCheckUpdate}
+        onApply={handleApplyUpdate}
       />
     </div>
   );

@@ -111,11 +111,22 @@ def init_db() -> None:
 
 
 DEFAULT_SETTINGS: Dict[str, Any] = {
-    "active_leagues": ["ENG-PL", "ENG-CH", "ITA-SA", "FRA-L1", "POR-L1", "ESP-L1"],
+    "active_leagues": [
+        "ENG-PL",
+        "ENG-CH",
+        "ENG-FA",
+        "FRA-L1",
+        "ITA-SA",
+        "ESP-L1",
+        "POR-L1",
+        "MEX-LMX",
+        "GER-BL",
+    ],
     "odds_drift_threshold": 0.08,
     "jitter_min_s": 2.5,
     "jitter_max_s": 6.0,
     "recycle_every_matches": 15,
+    "update_repo_url": "https://github.com/Cares310/auditor-deportivo-pro",
 }
 
 
@@ -564,6 +575,38 @@ def resolve_match_entity(match_id: str, status: str = "MATCH_CONFIRMADO", detail
     finally:
         conn.close()
     return get_match_detail(match_id)
+
+
+def update_match_odds(match_id: str, odds_payload: Dict[str, Any]) -> Tuple[bool, str, Optional[Dict[str, Any]]]:
+    """Actualiza cuotas reales de TriunfoBet sobre cualquier partido y re-audita con Diff."""
+    raw = get_match_raw_input(match_id)
+    if not raw:
+        return False, "Partido no encontrado.", None
+    if raw.estado_partido == "EN VIVO":
+        return False, "El partido está EN VIVO; no se pueden editar cuotas pre-partido.", None
+
+    raw.triunfobet.fuente = str(odds_payload.get("fuente") or "Triunfobet").strip()
+    if odds_payload.get("odds_1x2"):
+        raw.triunfobet.odds_1x2 = {k: float(v) for k, v in odds_payload["odds_1x2"].items() if v and float(v) > 1.0}
+    if odds_payload.get("btts"):
+        raw.triunfobet.btts = {k: float(v) for k, v in odds_payload["btts"].items() if v and float(v) > 1.0}
+    if odds_payload.get("goles_ou"):
+        raw.triunfobet.goles_ou = {
+            k: (float(pair[0]), float(pair[1]))
+            for k, pair in odds_payload["goles_ou"].items()
+            if pair and len(pair) == 2 and float(pair[0]) > 1.0 and float(pair[1]) > 1.0
+        }
+    if "bet_builder_cuota_real" in odds_payload:
+        val = odds_payload.get("bet_builder_cuota_real")
+        raw.triunfobet.bet_builder_cuota_real = float(val) if val else None
+
+    now_hhmm = dt.datetime.now().strftime("%H:%M")
+    detail = save_audit_pass(
+        raw,
+        match_id=match_id,
+        pass_label=f"Cuotas TriunfoBet · {now_hhmm}",
+    )
+    return True, "Cuotas actualizadas y 8 bloques recalculados.", detail
 
 
 def save_radar_signals(match_id: str, payload: Dict[str, Any]) -> Optional[Dict[str, Any]]:

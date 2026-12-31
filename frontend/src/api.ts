@@ -4,8 +4,11 @@ import {
   DaySummaryResponse,
   ExceptionsResponse,
   HistoryBalanceResponse,
+  LeagueCatalogItem,
   MatchDetail,
+  OddsUpdatePayload,
   SystemStatus,
+  UpdateInfo,
 } from './types';
 
 const API_BASE = '/api';
@@ -98,5 +101,17 @@ export const api = {
     request<AppSettings>('/settings', { method: 'PUT', body: JSON.stringify(payload) }),
   openBrowser: () =>
     request<{ ok: boolean; message: string }>('/system/open-browser', { method: 'POST' }),
+  getLeagues: () => request<{ leagues: LeagueCatalogItem[] }>('/leagues'),
+  updateMatchOdds: (id: string, payload: OddsUpdatePayload) =>
+    request<{ message: string; match: MatchDetail }>(`/matches/${encodeURIComponent(id)}/odds`, {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+  checkUpdate: () => request<UpdateInfo>('/updater/check'),
+  applyUpdate: (download_url: string) =>
+    request<{ ok: boolean; restarting?: boolean; message: string; path?: string }>('/updater/apply', {
+      method: 'POST',
+      body: JSON.stringify({ download_url }),
+    }),
   excelDownloadUrl: (date: string) => `${API_BASE}/export/excel?date=${encodeURIComponent(date)}`,
 };

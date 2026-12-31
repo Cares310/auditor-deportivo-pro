@@ -32,8 +32,10 @@ from database import (
     save_settings,
     seed_initial_data,
     settle_matches,
+    update_match_odds,
 )
 from excel_exporter import export_date_excel
+from live_data import LEAGUE_CATALOG, fetch_agenda_live, refresh_live_scores_for_date
 from matcher import delete_alias, load_aliases, save_alias
 from models import (
     AliasEntry,
@@ -46,6 +48,7 @@ from models import (
 )
 from news_radar import scan_match_radar
 from paths import get_frontend_dist
+from updater import APP_VERSION, apply_update, check_for_updates
 from vision_parser import parse_screenshots
 
 
@@ -62,7 +65,7 @@ async def lifespan(_: FastAPI):
 
 app = FastAPI(
     title="Auditor Deportivo Pro API",
-    version="1.0.0",
+    version=APP_VERSION,
     description="Motor determinista de auditoría y análisis deportivo (SofaScore Pro IA + TriunfoBet).",
     lifespan=lifespan,
 )
@@ -232,7 +235,12 @@ def apply_radar_veto_endpoint(match_id: str, payload: RadarVetoRequest) -> Dict[
 
 @app.post("/api/actions/calendar")
 async def calendar_action(payload: CalendarFetchRequest) -> Dict[str, Any]:
-    res = await fetch_agenda(payload.date, payload.leagues, payload.use_browser)
+    settings = get_settings()
+    active_leagues = payload.leagues or settings.get("active_leagues")
+    if payload.use_browser:
+        res = await fetch_agenda(payload.date, active_leagues, True)
+    else:
+        res = await fetch_agenda_live(payload.date, active_leagues)
     matches = list_matches_by_date(payload.date)
     return {**res, "matches_count": len(matches)}
 
@@ -269,13 +277,15 @@ async def audit_all_action(payload: BatchAuditRequest) -> Dict[str, Any]:
 
 
 @app.post("/api/actions/settle")
-def settle_action(
+async def settle_action(
     payload: Optional[SettlementRequest] = None,
     date: Optional[str] = Query(default=None),
 ) -> Dict[str, Any]:
+    target_date = date or dt.date.today().isoformat()
+    await refresh_live_scores_for_date(target_date)
     req = payload or SettlementRequest()
     return settle_matches(
-        date=date or dt.date.today().isoformat(),
+        date=target_date,
         match_id=req.match_id,
         override_result=req.resultado_override,
         marcador_final=req.marcador_final,
@@ -350,6 +360,31 @@ def update_settings(payload: Dict[str, Any]) -> Dict[str, Any]:
 @app.post("/api/system/open-browser")
 async def open_browser_manual() -> Dict[str, Any]:
     return await browser_worker.open_manual_window()
+
+
+@app.get("/api/leagues")
+def get_leagues_catalog() -> Dict[str, Any]:
+    return {"leagues": LEAGUE_CATALOG}
+
+
+@app.post("/api/matches/{match_id}/odds")
+def update_odds_endpoint(match_id: str, payload: Dict[str, Any]) -> Dict[str, Any]:
+    ok, msg, detail = update_match_odds(match_id, payload)
+    if not ok:
+        raise HTTPException(status_code=409, detail=msg)
+    return {"message": msg, "match": detail}
+
+
+@app.get("/api/updater/check")
+async def updater_check() -> Dict[str, Any]:
+    repo_url = str(get_settings().get("update_repo_url") or "")
+    return await check_for_updates(repo_url=repo_url)
+
+
+@app.post("/api/updater/apply")
+async def updater_apply(payload: Dict[str, Any]) -> Dict[str, Any]:
+    url = str(payload.get("download_url") or "").strip()
+    return await apply_update(url)
 
 
 # Serve built frontend in desktop/production mode
