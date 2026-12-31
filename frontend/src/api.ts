@@ -7,6 +7,7 @@ import {
   LeagueCatalogItem,
   MatchDetail,
   OddsUpdatePayload,
+  SessionCheckResponse,
   SystemStatus,
   UpdateInfo,
 } from './types';
@@ -80,6 +81,7 @@ export const api = {
       body: JSON.stringify({}),
     }),
   getSystemStatus: () => request<SystemStatus>('/system/status'),
+  checkSessions: () => request<SessionCheckResponse>('/system/sessions'),
   resumeSystem: () => request<SystemStatus>('/system/resume', { method: 'POST' }),
   getAliases: () => request<Record<string, string>>('/aliases'),
   addAlias: (canonical: string, alias: string) =>
@@ -100,7 +102,7 @@ export const api = {
   saveSettings: (payload: AppSettings) =>
     request<AppSettings>('/settings', { method: 'PUT', body: JSON.stringify(payload) }),
   openBrowser: () =>
-    request<{ ok: boolean; message: string }>('/system/open-browser', { method: 'POST' }),
+    request<{ ok: boolean; message: string; data_source_mode?: string }>('/system/open-browser', { method: 'POST' }),
   getLeagues: () => request<{ leagues: LeagueCatalogItem[] }>('/leagues'),
   updateMatchOdds: (id: string, payload: OddsUpdatePayload) =>
     request<{ message: string; match: MatchDetail }>(`/matches/${encodeURIComponent(id)}/odds`, {

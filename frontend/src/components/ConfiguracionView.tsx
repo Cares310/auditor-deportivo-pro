@@ -1,6 +1,7 @@
 import React, { useEffect, useState } from 'react';
-import { DownloadCloud, ExternalLink, Link2, Plus, Save, Search, Sliders, Trash2 } from 'lucide-react';
-import { AppSettings } from '../types';
+import { CheckCircle2, DownloadCloud, ExternalLink, Link2, Plus, RefreshCw, Save, Search, Sliders, Trash2 } from 'lucide-react';
+import { api } from '../api';
+import { AppSettings, SessionCheckResponse } from '../types';
 
 const ALL_LEAGUES = [
   { tag: 'ENG-PL', country: 'Inglaterra', name: 'Premier League' },
@@ -39,6 +40,20 @@ export const ConfiguracionView: React.FC<ConfiguracionViewProps> = ({
   const [aliasSearch, setAliasSearch] = useState('');
   const [newOp, setNewOp] = useState('');
   const [newCanon, setNewCanon] = useState('');
+  const [sessionInfo, setSessionInfo] = useState<SessionCheckResponse | null>(null);
+  const [checkingSession, setCheckingSession] = useState(false);
+
+  const handleCheckSession = async () => {
+    setCheckingSession(true);
+    try {
+      const info = await api.checkSessions();
+      setSessionInfo(info);
+    } catch {
+      setSessionInfo(null);
+    } finally {
+      setCheckingSession(false);
+    }
+  };
 
   useEffect(() => {
     setForm(settings);
@@ -264,19 +279,66 @@ export const ConfiguracionView: React.FC<ConfiguracionViewProps> = ({
           </label>
         </div>
 
-        <div className="pt-3 border-t border-[#243240] flex flex-wrap items-center justify-between gap-3">
-          <div className="text-xs text-slate-400">
-            Levanta Edge/Chrome aislado (perfil persistente propio) para iniciar sesión una vez en SofaScore Pro y TriunfoBet o resolver CAPTCHAs.
+        <div className="pt-3 border-t border-[#243240] space-y-3">
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div className="text-xs text-slate-400">
+              Levanta Edge/Chrome aislado (perfil persistente propio) para iniciar sesión una vez en SofaScore Pro y TriunfoBet o resolver CAPTCHAs. Al abrirlo, el modo CDP se activa automáticamente.
+            </div>
+            <div className="flex flex-wrap items-center gap-2">
+              <button
+                onClick={handleCheckSession}
+                disabled={checkingSession}
+                className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg bg-[#0F171E] hover:bg-[#1B2733] border border-[#243240] text-xs font-semibold text-slate-200 cursor-pointer disabled:opacity-50"
+              >
+                <RefreshCw className={`w-3.5 h-3.5 ${checkingSession ? 'animate-spin' : ''}`} />
+                Verificar Sesión
+              </button>
+              <button
+                disabled={queueActive}
+                onClick={onOpenBrowser}
+                title={queueActive ? 'Deshabilitado durante una cola activa en el Monitor' : 'Abrir ventana aislada'}
+                className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-[#0F171E] hover:bg-[#1B2733] border border-[#243240] text-xs font-semibold text-[#2DD4BF] cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed"
+              >
+                <ExternalLink className="w-3.5 h-3.5" />
+                Abrir Ventana de Navegador Aislada
+              </button>
+            </div>
           </div>
-          <button
-            disabled={queueActive}
-            onClick={onOpenBrowser}
-            title={queueActive ? 'Deshabilitado durante una cola activa en el Monitor' : 'Abrir ventana aislada'}
-            className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-[#0F171E] hover:bg-[#1B2733] border border-[#243240] text-xs font-semibold text-[#2DD4BF] cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed"
-          >
-            <ExternalLink className="w-3.5 h-3.5" />
-            Abrir Ventana de Navegador Aislada
-          </button>
+          {sessionInfo && (
+            <div className="flex flex-wrap items-center gap-2 text-[11px] bg-[#0F171E] border border-[#243240] rounded-lg px-3 py-2">
+              <span
+                className={`inline-flex items-center gap-1 font-semibold ${
+                  sessionInfo.cdp_alive ? 'text-emerald-300' : 'text-amber-300'
+                }`}
+              >
+                <CheckCircle2 className="w-3.5 h-3.5" />
+                {sessionInfo.cdp_alive ? 'Navegador CDP conectado' : 'Navegador CDP en reposo'}
+              </span>
+              <span className="text-slate-500">·</span>
+              <span className={sessionInfo.profile_has_data ? 'text-[#2DD4BF]' : 'text-slate-400'}>
+                {sessionInfo.profile_has_data ? 'Sesión guardada en perfil' : 'Sin cookies guardadas aún'}
+              </span>
+              {sessionInfo.sofascore_logged_in === true && (
+                <>
+                  <span className="text-slate-500">·</span>
+                  <span className="text-emerald-300">
+                    SofaScore: {sessionInfo.sofascore_user || 'Conectado'}
+                  </span>
+                </>
+              )}
+              {sessionInfo.sofascore_logged_in === false && (
+                <>
+                  <span className="text-slate-500">·</span>
+                  <span className="text-amber-300">SofaScore: sin sesión activa</span>
+                </>
+              )}
+              {sessionInfo.active_tabs.length > 0 && (
+                <span className="text-slate-500 ml-auto">
+                  {sessionInfo.active_tabs.length} pestaña(s) abierta(s)
+                </span>
+              )}
+            </div>
+          )}
         </div>
       </section>
 

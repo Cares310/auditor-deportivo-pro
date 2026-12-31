@@ -47,8 +47,39 @@ async def fetch_agenda(date_str: str, leagues: Optional[List[str]] = None, use_b
     }
 
 
-async def run_serial_reaudit(match_id: str, reason_tag: str = "Re-auditoría") -> Optional[Dict[str, Any]]:
-    """Encola y re-audita un partido, enriqueciendo primero desde ESPN /summary si aplica."""
+async def run_serial_reaudit(
+    match_id: str,
+    reason_tag: str = "Re-auditoría",
+    apply_jitter: bool = False,
+    total_events: int = 1,
+) -> Optional[Dict[str, Any]]:
+    """Encola y re-audita un partido usando CDP (SofaScore Pro + TriunfoBet) si está activo, o ESPN rápido."""
+    from automation.cdp_browser import cdp_browser
+    from database import get_settings
+
+    settings = get_settings()
+    use_cdp = (settings.get("data_source_mode") == "cdp_sofascore_triunfobet") or (
+        await cdp_browser.is_alive()
+    )
+    if use_cdp:
+        from automation.sofascore_triunfobet import audit_match_sofascore_triunfobet_cdp
+
+        tb_url = str(settings.get("triunfobet_url") or "https://www.triunfobet.com")
+        detail, diagnostic = await audit_match_sofascore_triunfobet_cdp(
+            match_id,
+            triunfobet_url=tb_url,
+            reason_tag=f"{reason_tag} CDP",
+            apply_jitter=apply_jitter,
+            total_events=total_events,
+        )
+        if detail is None:
+            # Si fue pausa anti-bot, propagar estado sin borrar datos existentes
+            if diagnostic.get("antibot"):
+                return {"__antibot": True, "cdp_diagnostic": diagnostic}
+            return None
+        detail["cdp_diagnostic"] = diagnostic
+        return detail
+
     if match_id.startswith("espn-"):
         try:
             from live_data import refresh_single_espn_match

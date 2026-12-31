@@ -201,6 +201,12 @@ async def reaudit_match(match_id: str) -> Dict[str, Any]:
     updated = await run_serial_reaudit(match_id, reason_tag="Re-auditoría")
     if not updated:
         raise HTTPException(status_code=500, detail="No se pudo re-auditar el partido.")
+    if isinstance(updated, dict) and updated.get("__antibot"):
+        diag = updated.get("cdp_diagnostic") or {}
+        raise HTTPException(
+            status_code=423,
+            detail=f"PAUSADO_ANTIBOT: {diag.get('triunfobet_detail') or 'Reto detectado en la ventana aislada.'}",
+        )
     return updated
 
 
@@ -272,7 +278,8 @@ async def calendar_action(payload: CalendarFetchRequest) -> Dict[str, Any]:
     settings = get_settings()
     active_leagues = payload.leagues or settings.get("active_leagues")
     mode = settings.get("data_source_mode", "espn_fast")
-    if payload.use_browser or mode == "cdp_sofascore_triunfobet":
+    cdp_alive = await cdp_browser.is_alive()
+    if payload.use_browser or mode == "cdp_sofascore_triunfobet" or cdp_alive:
         res = await fetch_sofascore_calendar_cdp(payload.date, active_leagues)
         if res.get("status") == "CDP_FALLBACK":
             fallback = await fetch_agenda_live(payload.date, active_leagues)
@@ -301,17 +308,56 @@ async def audit_all_action(payload: BatchAuditRequest) -> Dict[str, Any]:
         targets.append(m["id"])
 
     audited = []
-    for mid in targets:
-        updated = await run_serial_reaudit(mid, reason_tag="Lote Serial")
+    diagnostics: List[Dict[str, Any]] = []
+    paused_antibot = False
+    for idx, mid in enumerate(targets):
+        if cdp_browser.state == "PAUSADO_ANTIBOT":
+            paused_antibot = True
+            break
+        updated = await run_serial_reaudit(
+            mid,
+            reason_tag="Lote Serial",
+            apply_jitter=(idx > 0),
+            total_events=len(targets),
+        )
+        if isinstance(updated, dict) and updated.get("__antibot"):
+            paused_antibot = True
+            diagnostics.append({"match_id": mid, **(updated.get("cdp_diagnostic") or {})})
+            break
         if updated:
             audited.append(mid)
+            if updated.get("cdp_diagnostic"):
+                diagnostics.append({"match_id": mid, **updated["cdp_diagnostic"]})
+
+    tb_ok = sum(1 for d in diagnostics if d.get("triunfobet_status") == "OK")
+    ai_ok = sum(1 for d in diagnostics if d.get("sofascore_ai_found"))
+    extra = ""
+    if diagnostics:
+        extra = f" | CDP: {ai_ok} con IA Pro, {tb_ok} con cuotas TriunfoBet."
+        if tb_ok == 0:
+            first_msg = next((d.get("triunfobet_detail") for d in diagnostics if d.get("triunfobet_detail")), "")
+            if first_msg:
+                extra += f" Nota: {first_msg}"
+
+    if paused_antibot:
+        return {
+            "date": payload.date,
+            "audited_count": len(audited),
+            "skipped_count": skipped,
+            "audited_ids": audited,
+            "paused_antibot": True,
+            "diagnostics": diagnostics,
+            "message": f"PAUSADO_ANTIBOT tras {len(audited)} partido(s). Resuelve el reto en la ventana aislada y reanuda.{extra}",
+        }
 
     return {
         "date": payload.date,
         "audited_count": len(audited),
         "skipped_count": skipped,
         "audited_ids": audited,
-        "message": f"Lote serial completado: {len(audited)} auditado(s), {skipped} omitido(s) en caché/en vivo.",
+        "paused_antibot": False,
+        "diagnostics": diagnostics,
+        "message": f"Lote serial completado: {len(audited)} auditado(s), {skipped} omitido(s) en caché/en vivo.{extra}",
     }
 
 
@@ -396,10 +442,25 @@ def update_settings(payload: Dict[str, Any]) -> Dict[str, Any]:
     return save_settings(payload)
 
 
+@app.get("/api/system/sessions")
+async def system_sessions() -> Dict[str, Any]:
+    tb_url = str(get_settings().get("triunfobet_url") or "https://www.triunfobet.com")
+    return await cdp_browser.check_sessions(triunfobet_url=tb_url)
+
+
 @app.post("/api/system/open-browser")
 async def open_browser_manual() -> Dict[str, Any]:
-    tb_url = str(get_settings().get("triunfobet_url") or "https://www.triunfobet.com")
-    return await cdp_browser.open_visible_session(["https://www.sofascore.com/", tb_url])
+    current = get_settings()
+    tb_url = str(current.get("triunfobet_url") or "https://www.triunfobet.com")
+    res = await cdp_browser.open_visible_session(["https://www.sofascore.com/", tb_url])
+    if res.get("ok"):
+        save_settings({"data_source_mode": "cdp_sofascore_triunfobet"})
+        res["data_source_mode"] = "cdp_sofascore_triunfobet"
+        res["message"] = (
+            "Ventana aislada abierta y modo 'SofaScore Pro + TriunfoBet (CDP)' activado automáticamente. "
+            "Cuando termines de iniciar sesión, pulsa 'Calendario' y luego 'Auditar todos' o 'Re-auditar'."
+        )
+    return res
 
 
 @app.get("/api/media/proxy")

@@ -8,7 +8,7 @@ import random
 import shutil
 import subprocess
 from pathlib import Path
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Tuple
 
 import httpx
 
@@ -68,6 +68,13 @@ class IsolatedCDPBrowser:
         d.mkdir(parents=True, exist_ok=True)
         return d
 
+    def profile_has_session(self) -> bool:
+        cookie_candidates = [
+            self.profile_dir / "Default" / "Network" / "Cookies",
+            self.profile_dir / "Default" / "Cookies",
+        ]
+        return any(p.exists() and p.stat().st_size > 0 for p in cookie_candidates)
+
     def status(self) -> Dict[str, Any]:
         binary = find_chromium_binary()
         return {
@@ -78,6 +85,8 @@ class IsolatedCDPBrowser:
             "last_ram_mb": round(self.last_ram_mb, 1),
             "chromium_found": bool(binary),
             "playwright_installed": bool(binary and WEBSOCKETS_AVAILABLE),
+            "profile_has_session": self.profile_has_session(),
+            "cdp_port": CDP_PORT,
             "engine": "CDP Aislado (Edge/Chrome)" if binary else "No encontrado",
             "user_data_dir": str(self.profile_dir),
             "last_log": self.last_log,
@@ -113,6 +122,9 @@ class IsolatedCDPBrowser:
             return rss / (1024 * 1024)
         except Exception:
             return 0.0
+
+    async def is_alive(self) -> bool:
+        return await self._is_cdp_alive()
 
     async def _is_cdp_alive(self) -> bool:
         try:
@@ -166,19 +178,32 @@ class IsolatedCDPBrowser:
             new_tab = await client.put(f"{CDP_HTTP}/json/new?about:blank")
             return new_tab.json().get("webSocketDebuggerUrl")
 
-    async def _cdp_call(self, ws, method: str, params: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+    async def _cdp_call(
+        self,
+        ws,
+        method: str,
+        params: Optional[Dict[str, Any]] = None,
+        timeout_s: float = 20.0,
+    ) -> Dict[str, Any]:
         self._cmd_id += 1
         cid = self._cmd_id
         payload = {"id": cid, "method": method, "params": params or {}}
         await ws.send(json.dumps(payload))
         while True:
-            raw = await asyncio.wait_for(ws.recv(), timeout=20.0)
+            raw = await asyncio.wait_for(ws.recv(), timeout=timeout_s)
             msg = json.loads(raw)
             if msg.get("id") == cid:
                 return msg.get("result") or {}
 
-    async def navigate_and_eval(self, url: str, js_expr: str, wait_s: float = 2.0) -> Dict[str, Any]:
-        """Navega en la única pestaña reciclada, verifica anti-bot y evalúa JS en el DOM."""
+    async def run_tab_script(
+        self,
+        url: str,
+        script_fn_body: str,
+        wait_s: float = 2.5,
+        timeout_s: float = 35.0,
+        navigate: bool = True,
+    ) -> Dict[str, Any]:
+        """Navega (opcional) en la única pestaña reciclada, verifica anti-bot y evalúa script async."""
         if not WEBSOCKETS_AVAILABLE:
             return {"ok": False, "error": "Módulo websockets no disponible."}
         async with self._lock:
@@ -192,36 +217,70 @@ class IsolatedCDPBrowser:
             try:
                 ws_url = await self._get_single_tab_ws()
                 if not ws_url:
+                    self.state = "ERROR"
                     return {"ok": False, "error": "No se pudo obtener la pestaña única CDP."}
                 async with websockets.connect(ws_url, max_size=16 * 1024 * 1024) as ws:
                     await self._cdp_call(ws, "Page.enable")
-                    await self._cdp_call(ws, "Page.navigate", {"url": url})
-                    await asyncio.sleep(wait_s)
+                    should_nav = navigate
+                    if navigate:
+                        cur_res = await self._cdp_call(
+                            ws,
+                            "Runtime.evaluate",
+                            {"expression": "location.href", "returnByValue": True},
+                        )
+                        cur_url = str(((cur_res.get("result") or {}).get("value") or ""))
+                        if cur_url and cur_url.rstrip("/") == url.rstrip("/"):
+                            should_nav = False
+                    if should_nav:
+                        await self._cdp_call(ws, "Page.navigate", {"url": url})
+                        await asyncio.sleep(wait_s)
 
-                    # Detectar CAPTCHA / Cloudflare
                     check = await self._cdp_call(
                         ws,
                         "Runtime.evaluate",
                         {
-                            "expression": "document.body ? document.body.innerText.slice(0, 1500) : ''",
+                            "expression": "document.body ? document.body.innerText.slice(0, 1800) : ''",
                             "returnByValue": True,
                         },
                     )
                     snippet = str(((check.get("result") or {}).get("value") or "")).lower()
-                    if any(sig in snippet for sig in ("verify you are human", "just a moment", "cf-turnstile", "captcha")):
+                    if any(
+                        sig in snippet
+                        for sig in (
+                            "verify you are human",
+                            "just a moment",
+                            "cf-turnstile",
+                            "checking your browser",
+                            "captcha",
+                        )
+                    ):
                         self.trigger_antibot_pause("Desafío Cloudflare/CAPTCHA detectado", url=url)
                         return {"ok": False, "antibot": True, "error": self.pause_reason}
 
                     res = await self._cdp_call(
                         ws,
                         "Runtime.evaluate",
-                        {"expression": js_expr, "awaitPromise": True, "returnByValue": True},
+                        {
+                            "expression": script_fn_body,
+                            "awaitPromise": True,
+                            "returnByValue": True,
+                        },
+                        timeout_s=timeout_s,
                     )
+                    if res.get("exceptionDetails"):
+                        exc_desc = (
+                            (res["exceptionDetails"].get("exception") or {}).get("description")
+                            or res["exceptionDetails"].get("text")
+                            or "Error evaluando JS en pestaña CDP"
+                        )
+                        self.state = "IDLE"
+                        self.last_log = f"Error JS CDP: {str(exc_desc)[:180]}"
+                        return {"ok": False, "error": str(exc_desc)}
+
                     val = (res.get("result") or {}).get("value")
                     self.processed_count += 1
                     self.last_ram_mb = self._measure_ram_mb()
 
-                    # Purga de memoria cada 5 partidos
                     if self.processed_count % 5 == 0:
                         gc.collect()
                         if self.last_ram_mb > RAM_THRESHOLD_MB:
@@ -234,6 +293,65 @@ class IsolatedCDPBrowser:
                 self.state = "ERROR"
                 self.last_log = f"Error CDP: {exc}"
                 return {"ok": False, "error": str(exc)}
+
+    async def navigate_and_eval(self, url: str, js_expr: str, wait_s: float = 2.0) -> Dict[str, Any]:
+        """Navega en la única pestaña reciclada, verifica anti-bot y evalúa JS en el DOM."""
+        return await self.run_tab_script(url, js_expr, wait_s=wait_s, timeout_s=25.0, navigate=True)
+
+    async def check_sessions(self, triunfobet_url: str = "https://www.triunfobet.com") -> Dict[str, Any]:
+        """Inspecciona estado del perfil persistente y sesiones activas en la instancia CDP."""
+        alive = await self._is_cdp_alive()
+        has_data = self.profile_has_session()
+        active_tabs: List[str] = []
+        sofascore_logged_in: Optional[bool] = None
+        sofascore_user: Optional[str] = None
+        if alive:
+            try:
+                async with httpx.AsyncClient(timeout=3.0) as client:
+                    r = await client.get(f"{CDP_HTTP}/json/list")
+                    tabs = [t for t in r.json() if t.get("type") == "page"]
+                    active_tabs = [str(t.get("url") or "") for t in tabs]
+                    sofa_tab = next((t for t in tabs if "sofascore.com" in str(t.get("url") or "")), None)
+                    if sofa_tab and WEBSOCKETS_AVAILABLE and sofa_tab.get("webSocketDebuggerUrl"):
+                        async with websockets.connect(sofa_tab["webSocketDebuggerUrl"], max_size=4 * 1024 * 1024) as ws:
+                            eval_res = await self._cdp_call(
+                                ws,
+                                "Runtime.evaluate",
+                                {
+                                    "expression": """
+                                    (async () => {
+                                      try {
+                                        const r = await fetch('https://www.sofascore.com/api/v1/user', { credentials: 'include' });
+                                        if (r.status === 200) {
+                                          const d = await r.json();
+                                          return { logged: true, user: (d.user && (d.user.name || d.user.email)) || 'Usuario SofaScore' };
+                                        }
+                                        return { logged: false, status: r.status };
+                                      } catch (e) {
+                                        return { logged: null, error: String(e) };
+                                      }
+                                    })()
+                                    """,
+                                    "awaitPromise": True,
+                                    "returnByValue": True,
+                                },
+                                timeout_s=10.0,
+                            )
+                            val = (eval_res.get("result") or {}).get("value")
+                            if isinstance(val, dict):
+                                sofascore_logged_in = val.get("logged")
+                                sofascore_user = val.get("user")
+            except Exception:
+                pass
+        return {
+            "cdp_alive": alive,
+            "profile_has_data": has_data,
+            "sofascore_logged_in": sofascore_logged_in,
+            "sofascore_user": sofascore_user,
+            "triunfobet_url": triunfobet_url,
+            "active_tabs": active_tabs,
+            "profile_dir": str(self.profile_dir),
+        }
 
     async def apply_jitter(self, min_s: float = 2.8, max_s: float = 6.2, total_events: int = 1) -> None:
         delay = random.uniform(min_s, max_s)

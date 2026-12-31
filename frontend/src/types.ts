@@ -248,10 +248,21 @@ export interface RadarSignalsPayload {
   warnings?: string[];
 }
 
+export interface CdpDiagnostic {
+  ok?: boolean;
+  mode?: string;
+  sofascore_status?: string;
+  sofascore_ai_found?: boolean;
+  triunfobet_status?: string;
+  triunfobet_detail?: string;
+  antibot?: boolean;
+}
+
 export interface MatchDetail extends MatchSummaryItem {
   report: MatchReport;
   passes: AuditPassRecord[];
   radar_signals?: RadarSignalsPayload | null;
+  cdp_diagnostic?: CdpDiagnostic;
 }
 
 export interface DaySummaryResponse {
@@ -276,7 +287,19 @@ export interface SystemStatus {
   processed_count: number;
   last_ram_mb: number;
   playwright_installed: boolean;
+  profile_has_session?: boolean;
+  cdp_port?: number;
   last_log: string;
+}
+
+export interface SessionCheckResponse {
+  cdp_alive: boolean;
+  profile_has_data: boolean;
+  sofascore_logged_in: boolean | null;
+  sofascore_user: string | null;
+  triunfobet_url: string;
+  active_tabs: string[];
+  profile_dir: string;
 }
 
 export interface StrategyStats {

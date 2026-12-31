@@ -230,8 +230,22 @@ function App() {
       const updated = await api.reauditMatch(id);
       if (activeMatch?.id === id) setActiveMatch(updated);
       await loadAll(selectedDate);
-      notify(`Re-auditoría completada: ${updated.partido}`, 'ok');
+      const diag = updated.cdp_diagnostic;
+      if (diag && diag.mode === 'cdp_sofascore_triunfobet') {
+        const aiTag = diag.sofascore_ai_found ? 'IA Pro OK' : 'SofaScore API';
+        const tbTag =
+          diag.triunfobet_status === 'OK'
+            ? 'TriunfoBet OK'
+            : diag.triunfobet_detail || `TriunfoBet: ${diag.triunfobet_status}`;
+        notify(
+          `Re-auditoría CDP (${aiTag} · ${tbTag})`,
+          diag.triunfobet_status === 'OK' ? 'ok' : 'info'
+        );
+      } else {
+        notify(`Re-auditoría completada: ${updated.partido}`, 'ok');
+      }
     } catch (e: any) {
+      await loadAll(selectedDate);
       notify(e.message, 'error');
     } finally {
       setBusyId(null);
@@ -359,7 +373,27 @@ function App() {
   const handleOpenBrowser = async () => {
     try {
       const res = await api.openBrowser();
+      await loadAll(selectedDate);
       notify(res.message, res.ok ? 'ok' : 'info');
+    } catch (e: any) {
+      notify(e.message, 'error');
+    }
+  };
+
+  const handleToggleDataSourceMode = async () => {
+    const nextMode =
+      settings.data_source_mode === 'cdp_sofascore_triunfobet'
+        ? 'espn_fast'
+        : 'cdp_sofascore_triunfobet';
+    try {
+      const saved = await api.saveSettings({ ...settings, data_source_mode: nextMode });
+      setSettings(saved);
+      notify(
+        nextMode === 'cdp_sofascore_triunfobet'
+          ? 'Modo activo: CDP SofaScore Pro + TriunfoBet (navegador aislado).'
+          : 'Modo activo: ESPN Rápido (logos y stats públicas).',
+        'ok'
+      );
     } catch (e: any) {
       notify(e.message, 'error');
     }
@@ -373,6 +407,7 @@ function App() {
       notify(res.message, 'info');
       await loadAll(target);
     } catch (e: any) {
+      await loadAll(selectedDate);
       notify(e.message, 'error');
     } finally {
       setLoading(false);
@@ -418,11 +453,16 @@ function App() {
           current: i,
           logs: [...d.logs, `[${new Date().toLocaleTimeString()}] Auditando ${m.partido}...`],
         }));
-        await api.reauditMatch(m.id);
+        const res = await api.reauditMatch(m.id);
+        const diag = res.cdp_diagnostic;
+        const suffix =
+          diag && diag.mode === 'cdp_sofascore_triunfobet'
+            ? ` [${diag.sofascore_ai_found ? 'IA Pro' : 'API'} · ${diag.triunfobet_status === 'OK' ? 'TriunfoBet OK' : diag.triunfobet_status}]`
+            : '';
         setDock((d) => ({
           ...d,
           current: i + 1,
-          logs: [...d.logs, `[${new Date().toLocaleTimeString()}] ✓ Completado ${m.partido}`],
+          logs: [...d.logs, `[${new Date().toLocaleTimeString()}] ✓ Completado ${m.partido}${suffix}`],
         }));
       }
       await loadAll(selectedDate);
@@ -430,6 +470,7 @@ function App() {
         notify(`Auditoría serial completada (${queue.length} partido(s)).`, 'ok');
       }
     } catch (e: any) {
+      await loadAll(selectedDate);
       notify(e.message, 'error');
     } finally {
       setTimeout(() => setDock(IDLE_DOCK), 900);
@@ -458,6 +499,7 @@ function App() {
       await loadAll(selectedDate);
       if (activeMatch) setActiveMatch(await api.getMatchDetail(activeMatch.id));
     } catch (e: any) {
+      await loadAll(selectedDate);
       notify(e.message, 'error');
     } finally {
       setTimeout(() => setDock(IDLE_DOCK), 600);
@@ -652,6 +694,28 @@ function App() {
                           Mañana
                         </button>
                       </div>
+                      <button
+                        onClick={handleToggleDataSourceMode}
+                        disabled={loading || dock.active}
+                        title="Alternar entre Navegador Aislado (SofaScore Pro + TriunfoBet CDP) y ESPN Rápido"
+                        className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border text-[11px] font-semibold cursor-pointer transition-colors disabled:opacity-50 ${
+                          settings.data_source_mode === 'cdp_sofascore_triunfobet'
+                            ? 'bg-[#27A995]/20 border-[#2DD4BF]/60 text-[#2DD4BF]'
+                            : 'bg-[#0F171E] border-[#243240] text-slate-300 hover:text-white'
+                        }`}
+                      >
+                        <span
+                          className={`w-1.5 h-1.5 rounded-full ${
+                            settings.data_source_mode === 'cdp_sofascore_triunfobet'
+                              ? 'bg-[#2DD4BF]'
+                              : 'bg-slate-500'
+                          }`}
+                        />
+                        {settings.data_source_mode === 'cdp_sofascore_triunfobet'
+                          ? 'CDP: SofaScore Pro + TriunfoBet'
+                          : 'ESPN Rápido'}
+                      </button>
+
                       <button
                         onClick={() => handleFetchCalendar()}
                         disabled={loading || dock.active}
