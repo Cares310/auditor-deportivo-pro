@@ -11,7 +11,9 @@ from fastapi.responses import FileResponse, Response
 from fastapi.staticfiles import StaticFiles
 
 from automation.browser_worker import browser_worker
+from automation.cdp_browser import cdp_browser
 from automation.connectors import fetch_agenda, run_serial_reaudit
+from automation.sofascore_triunfobet import fetch_sofascore_calendar_cdp
 from pydantic import BaseModel
 
 from database import (
@@ -36,6 +38,7 @@ from database import (
 )
 from excel_exporter import export_date_excel
 from live_data import LEAGUE_CATALOG, fetch_agenda_live, refresh_live_scores_for_date
+from media_resolver import backfill_players_and_logos, fetch_proxied_image
 from matcher import delete_alias, load_aliases, save_alias
 from models import (
     AliasEntry,
@@ -123,10 +126,42 @@ def get_matches(date: Optional[str] = Query(default=None)) -> Dict[str, Any]:
 
 
 @app.get("/api/matches/{match_id}")
-def get_match(match_id: str) -> Dict[str, Any]:
+async def get_match(match_id: str) -> Dict[str, Any]:
     detail = get_match_detail(match_id)
     if not detail:
         raise HTTPException(status_code=404, detail="Partido no encontrado.")
+    snap = (detail.get("report") or {}).get("input_snapshot") or {}
+    ia = snap.get("sofascore_ia") or {}
+    pl = ia.get("jugadores_clave_local") or []
+    pa = ia.get("jugadores_clave_visita") or []
+    need_bf = (
+        not detail.get("logo_local")
+        or not detail.get("logo_visita")
+        or not pl
+        or not pa
+        or any(not p.get("foto") for p in pl)
+        or any(not p.get("foto") for p in pa)
+    )
+    if need_bf:
+        try:
+            import httpx
+
+            async with httpx.AsyncClient(timeout=8.0, follow_redirects=True) as client:
+                ll, lv, npl, npa = await backfill_players_and_logos(
+                    client,
+                    detail["equipo_local"],
+                    detail["equipo_visita"],
+                    detail.get("logo_local"),
+                    detail.get("logo_visita"),
+                    list(pl),
+                    list(pa),
+                )
+            detail["logo_local"] = ll
+            detail["logo_visita"] = lv
+            ia["jugadores_clave_local"] = npl
+            ia["jugadores_clave_visita"] = npa
+        except Exception:
+            pass
     return detail
 
 
@@ -236,8 +271,13 @@ def apply_radar_veto_endpoint(match_id: str, payload: RadarVetoRequest) -> Dict[
 async def calendar_action(payload: CalendarFetchRequest) -> Dict[str, Any]:
     settings = get_settings()
     active_leagues = payload.leagues or settings.get("active_leagues")
-    if payload.use_browser:
-        res = await fetch_agenda(payload.date, active_leagues, True)
+    mode = settings.get("data_source_mode", "espn_fast")
+    if payload.use_browser or mode == "cdp_sofascore_triunfobet":
+        res = await fetch_sofascore_calendar_cdp(payload.date, active_leagues)
+        if res.get("status") == "CDP_FALLBACK":
+            fallback = await fetch_agenda_live(payload.date, active_leagues)
+            fallback["message"] = f"[CDP: {res.get('message')}] " + fallback["message"]
+            res = fallback
     else:
         res = await fetch_agenda_live(payload.date, active_leagues)
     matches = list_matches_by_date(payload.date)
@@ -295,12 +335,12 @@ async def settle_action(
 
 @app.get("/api/system/status")
 def system_status() -> Dict[str, Any]:
-    return browser_worker.status()
+    return cdp_browser.status()
 
 
 @app.post("/api/system/resume")
 def system_resume() -> Dict[str, Any]:
-    return browser_worker.resume()
+    return cdp_browser.resume()
 
 
 @app.get("/api/export/excel")
@@ -358,7 +398,20 @@ def update_settings(payload: Dict[str, Any]) -> Dict[str, Any]:
 
 @app.post("/api/system/open-browser")
 async def open_browser_manual() -> Dict[str, Any]:
-    return await browser_worker.open_manual_window()
+    tb_url = str(get_settings().get("triunfobet_url") or "https://www.triunfobet.com")
+    return await cdp_browser.open_visible_session(["https://www.sofascore.com/", tb_url])
+
+
+@app.get("/api/media/proxy")
+async def media_proxy(url: str = Query(...)) -> Response:
+    content, ctype = await fetch_proxied_image(url)
+    if not content:
+        raise HTTPException(status_code=404, detail="Imagen no disponible o dominio no permitido.")
+    return Response(
+        content=content,
+        media_type=ctype,
+        headers={"Cache-Control": "public, max-age=86400"},
+    )
 
 
 @app.get("/api/leagues")

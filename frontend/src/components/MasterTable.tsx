@@ -131,7 +131,10 @@ export const MasterTable: React.FC<MasterTableProps> = ({
             <tbody className="divide-y divide-[#202D3A]">
               {matches.map((m) => {
                 const isLive = m.estado_partido === 'EN VIVO';
+                const isFinished = m.estado_partido === 'FINALIZADO';
+                const blockReaudit = isLive || isFinished;
                 const needsResolve = m.estado_emparejamiento === 'REVISAR_MATCH';
+                const pickLocked = blockReaudit || !!m.pick_usuario;
                 return (
                   <tr
                     key={m.id}
@@ -217,9 +220,10 @@ export const MasterTable: React.FC<MasterTableProps> = ({
                       <div className="flex items-center gap-1.5">
                         <select
                           value={m.pick_usuario || ''}
-                          disabled={isLive}
+                          disabled={pickLocked}
                           onChange={(e) => onPickChange(m, e.target.value)}
-                          className="w-[185px] px-2 py-1.5 rounded-lg bg-[#0F171E] border border-[#243240] text-[11px] text-slate-100 focus:outline-none focus:border-[#2DD4BF] disabled:opacity-50"
+                          title={m.pick_usuario ? 'Pick congelado para integridad de auditoría' : 'Seleccionar pick'}
+                          className="w-[185px] px-2 py-1.5 rounded-lg bg-[#0F171E] border border-[#243240] text-[11px] text-slate-100 focus:outline-none focus:border-[#2DD4BF] disabled:opacity-60"
                         >
                           <option value="">Seleccionar pick…</option>
                           {m.available_picks.map((p) => (
@@ -243,10 +247,16 @@ export const MasterTable: React.FC<MasterTableProps> = ({
                     <td className="py-3 px-4 text-right whitespace-nowrap" onClick={(e) => e.stopPropagation()}>
                       <div className="inline-flex items-center gap-1">
                         <button
-                          disabled={isLive || busyId === m.id}
+                          disabled={blockReaudit || busyId === m.id}
                           onClick={() => onReaudit(m.id)}
-                          title={isLive ? 'Bloqueado: partido EN VIVO' : 'Re-auditar este partido'}
-                          className="p-1.5 rounded-lg hover:bg-[#243240] text-slate-300 hover:text-[#2DD4BF] transition-colors cursor-pointer disabled:opacity-40"
+                          title={
+                            isLive
+                              ? 'Desactivado: Partido en juego'
+                              : isFinished
+                              ? 'Desactivado: Partido finalizado'
+                              : 'Re-auditar este partido'
+                          }
+                          className="p-1.5 rounded-lg hover:bg-[#243240] text-slate-300 hover:text-[#2DD4BF] transition-colors cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed"
                         >
                           <RotateCw className={`w-3.5 h-3.5 ${busyId === m.id ? 'animate-spin' : ''}`} />
                         </button>

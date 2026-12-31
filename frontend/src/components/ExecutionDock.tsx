@@ -77,7 +77,16 @@ export const ExecutionDock: React.FC<ExecutionDockProps> = ({
             {dock.paused ? 'Reanudar' : 'Pausar'}
           </button>
           <button
-            onClick={onStop}
+            onClick={() => {
+              const remaining = Math.max(0, dock.total - dock.current);
+              if (remaining > 3) {
+                const ok = window.confirm(
+                  `Quedan ${remaining} partidos pendientes en la cola. ¿Seguro que deseas detenerla?`
+                );
+                if (!ok) return;
+              }
+              onStop();
+            }}
             className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md bg-rose-500/15 hover:bg-rose-500/25 border border-rose-500/40 text-[11px] font-semibold text-rose-300 cursor-pointer"
           >
             <Square className="w-3 h-3 fill-current" />

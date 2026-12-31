@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 
 function getInitials(name: string): string {
   const parts = (name || '')
@@ -11,6 +11,15 @@ function getInitials(name: string): string {
   return (parts[0][0] + parts[1][0]).toUpperCase();
 }
 
+function toProxiedUrl(src?: string | null): string | null {
+  if (!src) return null;
+  if (src.startsWith('/api/media/proxy')) return src;
+  if (src.startsWith('http://') || src.startsWith('https://')) {
+    return `/api/media/proxy?url=${encodeURIComponent(src)}`;
+  }
+  return src;
+}
+
 export const TeamLogo: React.FC<{
   src?: string | null;
   name: string;
@@ -18,8 +27,13 @@ export const TeamLogo: React.FC<{
   className?: string;
 }> = ({ src, name, size = 22, className = '' }) => {
   const [failed, setFailed] = useState(false);
+  const resolved = toProxiedUrl(src);
 
-  if (!src || failed) {
+  useEffect(() => {
+    setFailed(false);
+  }, [src]);
+
+  if (!resolved || failed) {
     return (
       <span
         style={{ width: size, height: size, fontSize: Math.max(8, Math.round(size * 0.36)) }}
@@ -33,7 +47,7 @@ export const TeamLogo: React.FC<{
 
   return (
     <img
-      src={src}
+      src={resolved}
       alt={name}
       width={size}
       height={size}
@@ -51,8 +65,13 @@ export const PlayerAvatar: React.FC<{
   size?: number;
 }> = ({ src, name, size = 40 }) => {
   const [failed, setFailed] = useState(false);
+  const resolved = toProxiedUrl(src);
 
-  if (!src || failed) {
+  useEffect(() => {
+    setFailed(false);
+  }, [src]);
+
+  if (!resolved || failed) {
     return (
       <div
         style={{ width: size, height: size, fontSize: Math.max(10, Math.round(size * 0.34)) }}
@@ -66,7 +85,7 @@ export const PlayerAvatar: React.FC<{
 
   return (
     <img
-      src={src}
+      src={resolved}
       alt={name}
       width={size}
       height={size}

@@ -99,6 +99,12 @@ def init_db() -> None:
                 key TEXT PRIMARY KEY,
                 value TEXT NOT NULL
             );
+
+            CREATE TABLE IF NOT EXISTS media_cache (
+                key TEXT PRIMARY KEY,
+                value_json TEXT NOT NULL,
+                updated_at TEXT NOT NULL
+            );
             """
         )
         # Migración segura para bases de datos existentes
@@ -135,6 +141,8 @@ DEFAULT_SETTINGS: Dict[str, Any] = {
     "max_stake_pct": 3.0,
     "daily_stop_loss_u": -3.0,
     "gemini_api_key": "",
+    "data_source_mode": "espn_fast",
+    "triunfobet_url": "https://www.triunfobet.com",
 }
 
 

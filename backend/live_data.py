@@ -410,6 +410,25 @@ async def fetch_agenda_live(
                     )
                     if not mi:
                         continue
+                    # Backfill automático con TheSportsDB cuando falte escudo o foto de jugador
+                    try:
+                        from media_resolver import backfill_players_and_logos
+
+                        ll, lv, pl, pa = await backfill_players_and_logos(
+                            client,
+                            mi.equipo_local or "",
+                            mi.equipo_visita or "",
+                            mi.logo_local,
+                            mi.logo_visita,
+                            mi.sofascore_ia.jugadores_clave_local,
+                            mi.sofascore_ia.jugadores_clave_visita,
+                        )
+                        mi.logo_local = ll
+                        mi.logo_visita = lv
+                        mi.sofascore_ia.jugadores_clave_local = pl
+                        mi.sofascore_ia.jugadores_clave_visita = pa
+                    except Exception:
+                        pass
                     # No sobrescribir si el usuario ya cargó cuotas verificadas de Triunfobet
                     existing_raw = get_match_raw_input(mi.match_id or "")
                     if existing_raw and existing_raw.triunfobet.fuente.strip().lower() == "triunfobet":

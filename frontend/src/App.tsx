@@ -654,7 +654,7 @@ function App() {
                       </div>
                       <button
                         onClick={() => handleFetchCalendar()}
-                        disabled={loading}
+                        disabled={loading || dock.active}
                         className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#0F171E] hover:bg-[#1B2733] border border-[#243240] text-xs font-semibold text-slate-100 cursor-pointer disabled:opacity-50"
                       >
                         <Calendar className="w-3.5 h-3.5 text-[#2DD4BF]" />
@@ -760,6 +760,7 @@ function App() {
                     setShowUpdateModal(true);
                     handleCheckUpdate();
                   }}
+                  queueActive={dock.active}
                 />
               )}
             </>

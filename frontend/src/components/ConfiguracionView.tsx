@@ -22,6 +22,7 @@ interface ConfiguracionViewProps {
   onDeleteAlias: (key: string) => void;
   onOpenBrowser: () => void;
   onOpenUpdater: () => void;
+  queueActive?: boolean;
 }
 
 export const ConfiguracionView: React.FC<ConfiguracionViewProps> = ({
@@ -32,6 +33,7 @@ export const ConfiguracionView: React.FC<ConfiguracionViewProps> = ({
   onDeleteAlias,
   onOpenBrowser,
   onOpenUpdater,
+  queueActive = false,
 }) => {
   const [form, setForm] = useState<AppSettings>(settings);
   const [aliasSearch, setAliasSearch] = useState('');
@@ -235,13 +237,42 @@ export const ConfiguracionView: React.FC<ConfiguracionViewProps> = ({
           </label>
         </div>
 
+        <div className="pt-3 border-t border-[#243240] grid grid-cols-1 md:grid-cols-2 gap-3 text-xs">
+          <label className="block">
+            <span className="text-slate-400">Modo de Extracción de Cartelera:</span>
+            <select
+              value={form.data_source_mode || 'espn_fast'}
+              onChange={(e) =>
+                setForm({
+                  ...form,
+                  data_source_mode: e.target.value as 'espn_fast' | 'cdp_sofascore_triunfobet',
+                })
+              }
+              className="mt-1 w-full px-3 py-2 rounded-lg bg-[#0F171E] border border-[#243240] text-white focus:outline-none focus:border-[#2DD4BF]"
+            >
+              <option value="espn_fast">Rápido en Vivo (ESPN + TheSportsDB logos/fotos)</option>
+              <option value="cdp_sofascore_triunfobet">Navegador Interno Aislado (SofaScore Pro + TriunfoBet CDP)</option>
+            </select>
+          </label>
+          <label className="block">
+            <span className="text-slate-400">URL de TriunfoBet:</span>
+            <input
+              value={form.triunfobet_url || 'https://www.triunfobet.com'}
+              onChange={(e) => setForm({ ...form, triunfobet_url: e.target.value })}
+              className="mt-1 w-full px-3 py-2 rounded-lg bg-[#0F171E] border border-[#243240] text-[#2DD4BF] font-mono text-[11px] focus:outline-none focus:border-[#2DD4BF]"
+            />
+          </label>
+        </div>
+
         <div className="pt-3 border-t border-[#243240] flex flex-wrap items-center justify-between gap-3">
           <div className="text-xs text-slate-400">
-            Levanta Chromium aislado con perfil persistente para iniciar sesión o resolver CAPTCHAs manualmente.
+            Levanta Edge/Chrome aislado (perfil persistente propio) para iniciar sesión una vez en SofaScore Pro y TriunfoBet o resolver CAPTCHAs.
           </div>
           <button
+            disabled={queueActive}
             onClick={onOpenBrowser}
-            className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-[#0F171E] hover:bg-[#1B2733] border border-[#243240] text-xs font-semibold text-[#2DD4BF] cursor-pointer"
+            title={queueActive ? 'Deshabilitado durante una cola activa en el Monitor' : 'Abrir ventana aislada'}
+            className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-[#0F171E] hover:bg-[#1B2733] border border-[#243240] text-xs font-semibold text-[#2DD4BF] cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed"
           >
             <ExternalLink className="w-3.5 h-3.5" />
             Abrir Ventana de Navegador Aislada

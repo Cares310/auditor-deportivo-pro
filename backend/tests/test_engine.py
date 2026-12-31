@@ -30,6 +30,7 @@ from database import (
 from excel_exporter import export_date_excel
 from live_data import LEAGUE_CATALOG, american_to_decimal
 from matcher import delete_alias, match_entity, save_alias
+from media_resolver import is_allowed_media_url
 from updater import parse_version
 from math_engine import auditar_partido, calc_kelly_stake, calc_novig_dict, calcular_poisson, classify_margin
 from models import MatchInput
@@ -354,3 +355,15 @@ def test_v13_dixon_coles_kelly_steam_move_and_clv():
     conn.execute("DELETE FROM matches WHERE id = ?", ("test-previa-adelantada",))
     conn.commit()
     conn.close()
+
+
+def test_v15_media_whitelist_and_cdp_status():
+    assert is_allowed_media_url("https://a.espncdn.com/i/teamlogos/soccer/500/359.png") is True
+    assert is_allowed_media_url("https://img.sofascore.com/api/v1/team/42/image") is True
+    assert is_allowed_media_url("https://r2.thesportsdb.com/images/media/team/badge/test.png") is True
+    assert is_allowed_media_url("https://evil.example.com/x.png") is False
+    assert is_allowed_media_url("file:///etc/passwd") is False
+
+    from automation.cdp_browser import cdp_browser
+    st = cdp_browser.status()
+    assert "state" in st and "chromium_found" in st and "user_data_dir" in st

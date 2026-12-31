@@ -367,6 +367,8 @@ export interface AppSettings {
   max_stake_pct?: number;
   daily_stop_loss_u?: number;
   gemini_api_key?: string;
+  data_source_mode?: 'espn_fast' | 'cdp_sofascore_triunfobet';
+  triunfobet_url?: string;
 }
 
 export interface LeagueCatalogItem {
