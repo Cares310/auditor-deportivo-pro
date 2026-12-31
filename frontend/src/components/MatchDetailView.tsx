@@ -127,7 +127,7 @@ export const MatchDetailView: React.FC<MatchDetailViewProps> = ({
       {showOddsEdit && (
         <div className="rounded-xl border border-[#2DD4BF]/40 bg-[#16202A] p-4 space-y-3">
           <div className="text-xs font-bold text-[#2DD4BF]">
-            Actualizar Cuotas Verificadas de TriunfoBet (recalcula los 8 Bloques + Diff)
+            Ajustar Cuotas de Referencia / Casa Final (recalcula los 8 Bloques + Diff)
           </div>
           <div className="grid grid-cols-2 sm:grid-cols-4 lg:grid-cols-7 gap-2.5 text-xs">
             {[
@@ -160,7 +160,7 @@ export const MatchDetailView: React.FC<MatchDetailViewProps> = ({
             <button
               onClick={() => {
                 const payload: OddsUpdatePayload = {
-                  fuente: 'Triunfobet',
+                  fuente: 'SofaScore PRO',
                   odds_1x2: { '1': Number(o1), X: Number(oX), '2': Number(o2) },
                 };
                 if (Number(bSi) > 1 && Number(bNo) > 1) {
@@ -257,9 +257,15 @@ export const MatchDetailView: React.FC<MatchDetailViewProps> = ({
               <span className="text-[10px] font-bold uppercase tracking-wider text-[#2DD4BF]">
                 Bloque 6 · Veredicto Consolidado
               </span>
-              <QualityBadge value={b6.etiqueta_auditoria} />
+              <QualityBadge value={b6.etiqueta_bloque_6 || b6.etiqueta_auditoria} />
             </div>
             <div className="space-y-2 text-xs">
+              {b6.justificacion_logica && (
+                <div className="p-2.5 rounded-lg bg-[#27A995]/10 border border-[#2DD4BF]/30">
+                  <div className="text-[10px] text-[#5EEAD4] font-bold uppercase">Justificación Lógica Local</div>
+                  <div className="text-slate-200 mt-0.5 leading-relaxed">{b6.justificacion_logica}</div>
+                </div>
+              )}
               <div className="p-2.5 rounded-lg bg-[#0F171E] border border-[#243240]">
                 <div className="text-[10px] text-emerald-400 font-bold uppercase">La buena (sin concesión)</div>
                 <div className="text-slate-100 font-semibold mt-0.5">{b6.la_buena}</div>
@@ -302,22 +308,19 @@ export const MatchDetailView: React.FC<MatchDetailViewProps> = ({
                 ¿Cumplió Reglas? {b7.cumplio_reglas_excel}
               </span>
             </div>
-            <div className="text-sm font-bold text-white mb-2">{b7.decision}</div>
+            <div className="text-sm font-bold text-white mb-1">{b7.pick_b7 || b7.decision}</div>
+            {b7.pick_b7 && <div className="text-[11px] text-emerald-300 mb-2">{b7.decision}</div>}
             <div className="text-[11px] text-slate-400 space-y-1">
               <div>• Piso cuota unitaria: <strong className="text-slate-200">{b7.piso_cuota.toFixed(2)}</strong></div>
               <div>• Rango combinado: <strong className="text-slate-200">{b7.rango_combinado}</strong></div>
               <div>• Armado máx.: <strong className="text-slate-200">{b7.max_selecciones} selecciones / {b7.max_bet_builders} BB</strong></div>
             </div>
           </div>
-          {match.report.mejor_pick && (
+          {b7.seleccion && (
             <button
               disabled={isLive}
               onClick={() =>
-                onPickChange(
-                  `${match.report.mejor_pick!.mercado} @ ${match.report.mejor_pick!.cuota_real.toFixed(2)}`,
-                  match.report.mejor_pick!.cuota_real,
-                  'Bloque 7 (Escalera)'
-                )
+                onPickChange(b7.seleccion!.label, b7.seleccion!.cuota, 'Bloque 7 (Escalera)')
               }
               className="w-full py-1.5 rounded-lg bg-emerald-500/20 hover:bg-emerald-500/30 border border-emerald-500/40 text-xs font-bold text-emerald-300 transition-colors cursor-pointer disabled:opacity-40"
             >
@@ -337,7 +340,9 @@ export const MatchDetailView: React.FC<MatchDetailViewProps> = ({
                 {b8.tipo_excel}
               </span>
             </div>
-            <div className="text-sm font-bold text-white mb-2">{b8.decision}</div>
+            <div className={`text-sm font-bold mb-2 ${b8.pick_b8 === 'SIN VALOR OPERATIVO' ? 'text-rose-300' : 'text-white'}`}>
+              {b8.pick_b8 || b8.decision}
+            </div>
             <p className="text-[11px] text-slate-300 leading-relaxed">{b8.motivo}</p>
             {b8.alternativa_secundaria && (
               <div className="mt-2 text-[11px] text-[#5EEAD4]">
@@ -345,15 +350,11 @@ export const MatchDetailView: React.FC<MatchDetailViewProps> = ({
               </div>
             )}
           </div>
-          {match.report.mejor_pick && (
+          {b8.seleccion && (
             <button
               disabled={isLive}
               onClick={() =>
-                onPickChange(
-                  `${match.report.mejor_pick!.mercado} @ ${match.report.mejor_pick!.cuota_real.toFixed(2)}`,
-                  match.report.mejor_pick!.cuota_real,
-                  'Bloque 8 (Superlibre)'
-                )
+                onPickChange(b8.seleccion!.label, b8.seleccion!.cuota, 'Bloque 8 (Superlibre)')
               }
               className="w-full py-1.5 rounded-lg bg-[#27A995]/20 hover:bg-[#27A995]/30 border border-[#2DD4BF]/40 text-xs font-bold text-[#5EEAD4] transition-colors cursor-pointer disabled:opacity-40"
             >
@@ -877,6 +878,10 @@ export const MatchDetailView: React.FC<MatchDetailViewProps> = ({
 
       {/* Panel Inferior de Historial y Análisis Diferencial (Diff) */}
       <DiffHistoryPanel passes={match.passes} />
+
+      <div className="rounded-lg bg-[#0F171E] border border-[#243240] px-4 py-3 text-[11px] text-slate-300">
+        Cuotas de referencia obtenidas de SofaScore — verificar momio final antes de sellar.
+      </div>
     </div>
   );
 };

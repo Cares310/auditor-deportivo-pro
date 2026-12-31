@@ -182,16 +182,17 @@ export const ConfiguracionView: React.FC<ConfiguracionViewProps> = ({
             />
           </label>
         </div>
-        <label className="block text-xs">
-          <span className="text-slate-400">GEMINI_API_KEY local (opcional — para lectura automática de 3 capturas OCR/VLM en el .exe):</span>
-          <input
-            type="password"
-            value={form.gemini_api_key || ''}
-            onChange={(e) => setForm({ ...form, gemini_api_key: e.target.value })}
-            placeholder="AIza... (se guarda solo en tu SQLite local)"
-            className="mt-1 w-full px-3 py-2 rounded-lg bg-[#0F171E] border border-[#243240] text-white font-mono text-[11px] focus:outline-none focus:border-[#2DD4BF]"
-          />
-        </label>
+        <div className="rounded-lg bg-[#27A995]/10 border border-[#2DD4BF]/40 px-3.5 py-3 text-xs space-y-1">
+          <div className="flex items-center gap-1.5 font-bold text-[#5EEAD4]">
+            <CheckCircle2 className="w-3.5 h-3.5" />
+            Motor Lógico Determinista Local (6 Compuertas) — ACTIVO
+          </div>
+          <p className="text-slate-300 leading-relaxed">
+            Los Bloques 6, 7 y 8 se calculan 100% en tu equipo a partir de los datos reales extraídos de tu cuenta
+            SofaScore PRO (AI Insights, Odds y Lineups). No se requiere GEMINI_API_KEY: cero llamadas a APIs externas
+            de IA durante el procesamiento de partidos.
+          </p>
+        </div>
       </section>
 
       {/* 2. Parámetros Analíticos y Anti-Bot */}

@@ -57,6 +57,14 @@ export interface ComparativaRow {
   margen_estado: string;
   ev_ia: number | null;
   clasificacion_escalera: string;
+  tipo_mercado?: '1x2' | 'binario';
+  total_imp?: number | null;
+  p_est?: number;
+  ev_pct?: number;
+  score?: number;
+  ira?: number;
+  delta_p?: number;
+  descalificado?: boolean;
 }
 
 export interface PoissonLayer {
@@ -187,6 +195,22 @@ export interface MatchReport {
       la_menos_mala: string;
       bankroll_prueba: string;
       etiqueta_auditoria: string;
+      etiqueta_bloque_6?: string;
+      justificacion_logica?: string;
+      motor_6_compuertas?: {
+        version: string;
+        c1_integridad_ok: boolean;
+        overround_1x2: number;
+        mercados_purgados: string[];
+        c2_lineups: string;
+        c3_delta_p: Record<string, number>;
+        c3_delta_p_max: number;
+        c3_nivel: string;
+        c3_bono_coherencia: number;
+        c4_bono_lineups: number;
+        c5_veredicto: string;
+        api_externa: boolean;
+      };
       razon: string;
       bet_builder: {
         activo: boolean;
@@ -210,6 +234,8 @@ export interface MatchReport {
       max_selecciones: number;
       max_bet_builders: number;
       decision: string;
+      pick_b7?: string;
+      seleccion?: { label: string; cuota: number; key: string } | null;
       cuota_referencia: number | null;
       veto_bet_builder: boolean;
       cumplio_reglas_excel: string;
@@ -217,6 +243,10 @@ export interface MatchReport {
     bloque_8_superlibre: {
       titulo: string;
       decision: string;
+      pick_b8?: string;
+      ira?: number | null;
+      heredado_bloque_7?: boolean;
+      seleccion?: { label: string; cuota: number; key: string } | null;
       motivo: string;
       alternativa_secundaria: string | null;
       tipo_excel: string;

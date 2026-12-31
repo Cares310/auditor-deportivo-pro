@@ -1,7 +1,10 @@
 import React from 'react';
 
 export const QualityBadge: React.FC<{ value: string }> = ({ value }) => {
-  const v = (value || '').toUpperCase();
+  const raw = (value || '').toUpperCase();
+  const v = raw.startsWith('CALIDAD A') ? 'CALIDAD A' : raw.startsWith('CALIDAD B') ? 'CALIDAD B' : raw;
+  const label =
+    v === 'CALIDAD A' ? 'CALIDAD A · LA BUENA' : v === 'CALIDAD B' ? 'CALIDAD B · LA MENOS MALA' : value;
   const cls =
     v === 'CALIDAD A'
       ? 'bg-emerald-500/15 text-emerald-300 border-emerald-500/40'
@@ -14,7 +17,7 @@ export const QualityBadge: React.FC<{ value: string }> = ({ value }) => {
       : 'bg-slate-700/40 text-slate-300 border-slate-600/40';
   return (
     <span className={`inline-flex items-center px-2 py-0.5 rounded-md border text-[11px] font-semibold tracking-wide whitespace-nowrap ${cls}`}>
-      {value}
+      {label}
     </span>
   );
 };

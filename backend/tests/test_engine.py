@@ -64,17 +64,38 @@ def _fulham_arsenal_input() -> MatchInput:
     )
 
 
+def _calidad_a_v21_input() -> MatchInput:
+    m = _fulham_arsenal_input()
+    m.triunfobet.fuente = "SofaScore PRO"
+    m.alineaciones.estado = "CONFIRMADAS"
+    m.triunfobet.odds_1x2 = {"1": 1.42, "X": 4.90, "2": 9.50}
+    m.sofascore_ia.prob_1x2 = {"1": 0.754, "X": 0.166, "2": 0.080}
+    m.triunfobet.doble_oportunidad = {}
+    m.triunfobet.btts = {}
+    m.triunfobet.goles_ou = {}
+    return m
+
+
 def test_fulham_arsenal_matches_pdf1():
+    # v2.1.0: el veredicto lo decide el Motor de 6 Compuertas (P_est ponderada, no EV IA crudo)
     res = auditar_partido(_fulham_arsenal_input())
     # Overround 1X2 = 1/6.33 + 1/4.00 + 1/1.55 - 1 ≈ 0.0531 (5.31%)
     assert abs(res["overround_1x2"] - 0.0531) < 0.002
     assert classify_margin("1x2", res["overround_1x2"]) == "LIMPIO"
-    # Arsenal EV = 0.67 * 1.55 - 1 = +0.0385 (+3.85% / ~3.9%)
-    assert abs(res["mejor_ev"] - 0.0385) < 0.002
-    assert res["calidad"] == "CALIDAD A"
+    # EV IA crudo de PDF 1 se conserva por fila (Arsenal 0.67*1.55-1 = +3.85%)
+    row2 = next(r for r in res["reporte_8_bloques"]["bloque_5_comparativa"]["filas"] if r["key"] == "2")
+    assert abs(row2["ev_ia"] - 0.0385) < 0.002
+    # C4: P_est = 0.60*61.26 + 0.40*67 = 63.56% -> EV -1.49% (sin lineups confirmadas)
+    assert abs(row2["p_est"] - 63.556) < 0.05
+    assert abs(row2["ev_pct"] - (-1.488)) < 0.05
+    assert res["calidad"] == "SIN PICK"
     assert res["poisson_split"] is not None
-    assert res["reporte_8_bloques"]["bloque_7_escalera"]["cumplio_reglas_excel"] == "SÍ"
-    assert res["reporte_8_bloques"]["bloque_8_superlibre"]["tipo_excel"] == "Libre / No-Escalera"
+    b7 = res["reporte_8_bloques"]["bloque_7_escalera"]
+    assert b7["pick_b7"].startswith("Doble Op. X2 @ 1.13")
+    assert b7["cumplio_reglas_excel"] == "SÍ"
+    b8 = res["reporte_8_bloques"]["bloque_8_superlibre"]
+    assert b8["pick_b8"] == "SIN VALOR OPERATIVO"
+    assert b8["tipo_excel"] == "Libre / No-Escalera"
 
 
 def test_margin_thresholds():
@@ -99,11 +120,10 @@ def test_ia_sum_alert_forces_sin_pick():
 
 def test_non_triunfobet_source_forces_sin_pick():
     # v2.0.0: SofaScore PRO es fuente verificada; fuentes desconocidas fuerzan SIN PICK
-    m_ok = _fulham_arsenal_input()
-    m_ok.triunfobet.fuente = "SofaScore PRO"
+    m_ok = _calidad_a_v21_input()
     assert auditar_partido(m_ok)["calidad"] == "CALIDAD A"
 
-    m_bad = _fulham_arsenal_input()
+    m_bad = _calidad_a_v21_input()
     m_bad.triunfobet.fuente = "Fuente Desconocida"
     assert auditar_partido(m_bad)["calidad"] == "SIN PICK"
 
@@ -293,13 +313,13 @@ def test_v12_leagues_updater_and_odds_edit():
 
     # update_match_odds recalculates with Triunfobet source
     init_db()
-    m = _fulham_arsenal_input()
+    m = _calidad_a_v21_input()
     m.match_id = "test-odds-edit"
     m.triunfobet.fuente = "DraftKings (Referencia)"
     save_audit_pass(m, match_id="test-odds-edit", pass_label="Ref")
     ok, msg, updated = update_match_odds(
         "test-odds-edit",
-        {"fuente": "Triunfobet", "odds_1x2": {"1": 6.33, "X": 4.00, "2": 1.55}},
+        {"fuente": "SofaScore PRO", "odds_1x2": {"1": 1.42, "X": 4.90, "2": 9.50}},
     )
     assert ok is True and updated is not None
     assert updated["report"]["reporte_8_bloques"]["bloque_1_legibilidad"]["fuente_autenticada"] is True
@@ -536,3 +556,77 @@ def test_v20_sofascore_odds_parser():
     assert parsed["doble_oportunidad"]["X2"] == 2.25
     assert parsed["btts"] == {"Si": 1.8, "No": 2.0}
     assert parsed["goles_ou"]["2.5"] == (1.67, 2.2)
+
+
+def test_v21_six_gates_determinism():
+    # C1: 1X2 incompleto u overround fuera de [1.01, 1.25] => REAUDITAR (nunca SIN PICK)
+    m_c1 = _calidad_a_v21_input()
+    m_c1.triunfobet.odds_1x2 = {"1": 1.42, "X": 4.90}
+    r_c1 = auditar_partido(m_c1)
+    assert r_c1["calidad"] == "REAUDITAR"
+    assert r_c1["etiqueta_bloque_6"] == "REAUDITAR"
+    m_c1b = _calidad_a_v21_input()
+    m_c1b.triunfobet.odds_1x2 = {"1": 1.20, "X": 3.00, "2": 4.00}  # O = 1.4333
+    assert auditar_partido(m_c1b)["calidad"] == "REAUDITAR"
+
+    # C1 binario: BTTS con O_bin = 1/1.50 + 1/1.50 = 1.333 se purga
+    m_bin = _calidad_a_v21_input()
+    m_bin.triunfobet.btts = {"Si": 1.50, "No": 1.50}
+    r_bin = auditar_partido(m_bin)
+    keys = {r["key"] for r in r_bin["reporte_8_bloques"]["bloque_5_comparativa"]["filas"]}
+    assert "BTTS_Si" not in keys and "BTTS_No" not in keys
+    assert len(r_bin["motor_6_compuertas"]["mercados_purgados"]) == 2
+
+    # C4 + C5: CALIDAD A · LA BUENA (P_est 72.44%, EV +2.86%, Score 76.22)
+    r_a = auditar_partido(_calidad_a_v21_input())
+    assert r_a["etiqueta_bloque_6"] == "CALIDAD A · LA BUENA"
+    mp = r_a["mejor_pick"]
+    assert mp["key"] == "1"
+    assert abs(mp["p_est"] - 72.44) < 0.05
+    assert abs(mp["ev_pct"] - 2.865) < 0.05
+    assert abs(mp["score"] - 76.22) < 0.05
+    assert abs(mp["ira"] - round(mp["ev_pct"] * mp["score"] / 100.0, 3)) < 0.002
+    assert "Justificación" not in r_a["justificacion_logica"]
+    assert r_a["justificacion_logica"].startswith("Convergencia IA-Cuota ΔP_max=5.9%")
+
+    # Misma cuota con lineups POSIBLES => CALIDAD B · LA MENOS MALA o SIN PICK, nunca A
+    m_b = _calidad_a_v21_input()
+    m_b.alineaciones.estado = "POSIBLES"
+    m_b.triunfobet.doble_oportunidad = {"1X": 1.10, "12": 1.25, "X2": 3.50}
+    r_b = auditar_partido(m_b)
+    assert r_b["calidad"] != "CALIDAD A"
+    if r_b["calidad"] == "CALIDAD B":
+        assert r_b["etiqueta_bloque_6"] == "CALIDAD B · LA MENOS MALA"
+
+    # C3: ΔP_max > 12% con POSIBLES => SIN PICK
+    m_c3 = _calidad_a_v21_input()
+    m_c3.alineaciones.estado = "POSIBLES"
+    m_c3.sofascore_ia.prob_1x2 = {"1": 0.55, "X": 0.25, "2": 0.20}
+    r_c3 = auditar_partido(m_c3)
+    assert r_c3["motor_6_compuertas"]["c3_nivel"] == "Incongruencia Grave"
+    assert r_c3["calidad"] == "SIN PICK"
+
+    # C6 Bloque 7: con P_est 1X2 >= 70% y DO disponible gana mayor P_est (DO 1X)
+    m_b7 = _calidad_a_v21_input()
+    m_b7.triunfobet.doble_oportunidad = {"1X": 1.10, "12": 1.25, "X2": 3.50}  # O_bin(1X vs 2) = 1.0144
+    r_b7 = auditar_partido(m_b7)
+    assert r_b7["reporte_8_bloques"]["bloque_7_escalera"]["pick_b7"].startswith("Doble Op. 1X @ 1.10")
+    # DO 1.12 vs 9.50 => O_bin 0.998 < 1.01 => purgado por C1
+    m_p = _calidad_a_v21_input()
+    m_p.triunfobet.doble_oportunidad = {"1X": 1.12}
+    assert "1X" not in {r["key"] for r in auditar_partido(m_p)["reporte_8_bloques"]["bloque_5_comparativa"]["filas"]}
+
+    # C6 Bloque 8: ningún mercado >= 1.30 válido => hereda B7 si EV >= 0, si no SIN VALOR OPERATIVO
+    # "1" @ 1.42 entra directo al pool B8 (C >= 1.30, Score 76.2 >= 60, EV +2.9% >= 0)
+    b8_a = r_a["reporte_8_bloques"]["bloque_8_superlibre"]
+    assert b8_a["heredado_bloque_7"] is False
+    assert b8_a["pick_b8"].startswith("1 (Gana Local) @ 1.42 (EV: +2.9% | IRA:")
+    # Herencia: único elegible B7 con cuota < 1.30 y EV >= 0 => B8 lo hereda
+    m_h = _calidad_a_v21_input()
+    m_h.triunfobet.odds_1x2 = {"1": 1.25, "X": 6.50, "2": 13.0}
+    m_h.sofascore_ia.prob_1x2 = {"1": 0.84, "X": 0.11, "2": 0.05}
+    b8_h = auditar_partido(m_h)["reporte_8_bloques"]["bloque_8_superlibre"]
+    assert b8_h["heredado_bloque_7"] is True
+    assert b8_h["pick_b8"].startswith("1 (Gana Local) @ 1.25")
+    b8_f = auditar_partido(_fulham_arsenal_input())["reporte_8_bloques"]["bloque_8_superlibre"]
+    assert b8_f["pick_b8"] == "SIN VALOR OPERATIVO"
