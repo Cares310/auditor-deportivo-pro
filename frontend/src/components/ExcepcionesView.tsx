@@ -23,15 +23,27 @@ export const ExcepcionesView: React.FC<ExcepcionesViewProps> = ({
 }) => {
   const [inputs, setInputs] = useState<Record<string, string>>({});
   const isAntibot = systemStatus?.state === 'PAUSADO_ANTIBOT';
+  const isAuthPause = systemStatus?.state === 'PAUSADO_AUTENTICACION';
 
-  const antibotPanel = isAntibot ? (
-    <section className="rounded-xl bg-amber-500/10 border border-amber-500/40 p-5 flex flex-wrap items-center justify-between gap-3">
+  const antibotPanel = (isAntibot || isAuthPause) ? (
+    <section className={`rounded-xl border p-5 flex flex-wrap items-center justify-between gap-3 ${
+      isAuthPause
+        ? 'bg-sky-500/10 border-sky-500/40'
+        : 'bg-amber-500/10 border-amber-500/40'
+    }`}>
       <div className="flex items-start gap-3">
-        <ShieldAlert className="w-5 h-5 text-amber-400 shrink-0 mt-0.5" />
+        <ShieldAlert className={`w-5 h-5 shrink-0 mt-0.5 ${isAuthPause ? 'text-sky-400' : 'text-amber-400'}`} />
         <div>
-          <h3 className="text-sm font-bold text-amber-200">PAUSADO_ANTIBOT — Intervención Requerida</h3>
-          <p className="text-xs text-amber-100/80 mt-0.5">
-            {systemStatus?.pause_reason || 'Se detectó un reto CAPTCHA/Cloudflare o límite HTTP 429.'} Resuélvelo manualmente en la ventana aislada antes de reanudar.
+          <h3 className={`text-sm font-bold ${isAuthPause ? 'text-sky-200' : 'text-amber-200'}`}>
+            {isAuthPause
+              ? 'PAUSADO_AUTENTICACION — Verifica tu sesión SofaScore PRO'
+              : 'PAUSADO_ANTIBOT — Intervención Requerida'}
+          </h3>
+          <p className={`text-xs mt-0.5 ${isAuthPause ? 'text-sky-100/80' : 'text-amber-100/80'}`}>
+            {systemStatus?.pause_reason ||
+              (isAuthPause
+                ? 'Inicia sesión en tu cuenta PRO de SofaScore en la ventana aislada antes de reanudar.'
+                : 'Se detectó un reto CAPTCHA/Cloudflare o límite HTTP 429.')}
           </p>
         </div>
       </div>
@@ -46,7 +58,9 @@ export const ExcepcionesView: React.FC<ExcepcionesViewProps> = ({
         {onResumeSystem && (
           <button
             onClick={onResumeSystem}
-            className="px-3.5 py-2 rounded-lg bg-amber-500 hover:bg-amber-400 text-slate-950 text-xs font-bold cursor-pointer"
+            className={`px-3.5 py-2 rounded-lg text-slate-950 text-xs font-bold cursor-pointer ${
+              isAuthPause ? 'bg-sky-400 hover:bg-sky-300' : 'bg-amber-500 hover:bg-amber-400'
+            }`}
           >
             Reanudar lote
           </button>

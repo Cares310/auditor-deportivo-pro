@@ -272,7 +272,7 @@ export const ConfiguracionView: React.FC<ConfiguracionViewProps> = ({
           <label className="block">
             <span className="text-slate-400">URL de TriunfoBet:</span>
             <input
-              value={form.triunfobet_url || 'https://www.triunfobet.com'}
+              value={form.triunfobet_url || 'https://triunfobet.com/altenar#/sport/66'}
               onChange={(e) => setForm({ ...form, triunfobet_url: e.target.value })}
               className="mt-1 w-full px-3 py-2 rounded-lg bg-[#0F171E] border border-[#243240] text-[#2DD4BF] font-mono text-[11px] focus:outline-none focus:border-[#2DD4BF]"
             />

@@ -282,7 +282,7 @@ export interface DaySummaryResponse {
 }
 
 export interface SystemStatus {
-  state: 'IDLE' | 'RUNNING' | 'PAUSADO_ANTIBOT' | 'ERROR';
+  state: 'IDLE' | 'RUNNING' | 'PAUSADO_ANTIBOT' | 'PAUSADO_AUTENTICACION' | 'ERROR';
   pause_reason: string | null;
   processed_count: number;
   last_ram_mb: number;

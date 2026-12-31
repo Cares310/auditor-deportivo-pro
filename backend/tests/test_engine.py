@@ -429,3 +429,22 @@ def test_v17_pending_preserve_reaudit_and_finished_block():
         conn.execute("DELETE FROM matches WHERE id IN (?, ?)", (mid_new, mid_listo))
         conn.commit()
         conn.close()
+
+
+def test_v18_altenar_url_migration_and_auth_pause():
+    from database import _normalize_triunfobet_url
+    from automation.cdp_browser import cdp_browser
+
+    assert _normalize_triunfobet_url("https://www.triunfobet.com") == "https://triunfobet.com/altenar#/sport/66"
+    assert _normalize_triunfobet_url("https://triunfobet.com/") == "https://triunfobet.com/altenar#/sport/66"
+    assert _normalize_triunfobet_url("https://triunfobet.com/altenar#/sport/66") == "https://triunfobet.com/altenar#/sport/66"
+    assert _normalize_triunfobet_url("") == "https://triunfobet.com/altenar#/sport/66"
+
+    prev_state = cdp_browser.state
+    try:
+        cdp_browser.trigger_auth_pause("Test auth pause", url="https://www.sofascore.com/")
+        assert cdp_browser.status()["state"] == "PAUSADO_AUTENTICACION"
+        res = cdp_browser.resume()
+        assert res["state"] == "IDLE"
+    finally:
+        cdp_browser.state = prev_state

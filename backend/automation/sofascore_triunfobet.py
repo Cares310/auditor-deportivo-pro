@@ -422,6 +422,9 @@ async def extract_sofascore_match_cdp(
           return {{ __err: String(e) }};
         }}
       }}
+      const userData = await getJson('/user');
+      const authOk = Boolean(userData && !userData.__httpError && !userData.__err && (userData.user || userData.id));
+      const authHttpStatus = (userData && userData.__httpError) ? userData.__httpError : null;
       const evData = await getJson('/event/{event_id}');
       const ev = (evData && evData.event) ? evData.event : null;
       const lineups = await getJson('/event/{event_id}/lineups');
@@ -486,6 +489,8 @@ async def extract_sofascore_match_cdp(
       }}
 
       return {{
+        authOk,
+        authHttpStatus,
         event: ev,
         eventErr: evData && evData.__httpError ? evData.__httpError : null,
         lineups,
@@ -522,21 +527,53 @@ async def extract_sofascore_match_cdp(
         }
     val = res.get("value") or {}
     if isinstance(val, dict):
-        val["parsed_ai"] = _parse_ai_text(str(val.get("aiText") or ""))
+        ai_raw_text = str(val.get("aiText") or "")
+        parsed_ai = _parse_ai_text(ai_raw_text)
+        val["parsed_ai"] = parsed_ai
+        # Verificación obligatoria de sesión PRO en SofaScore (sin falsos positivos si el partido no tiene tab IA)
+        auth_status = val.get("authHttpStatus")
+        auth_ok = val.get("authOk")
+        low_ai = ai_raw_text.lower()
+        paywall_hit = any(
+            sig in low_ai
+            for sig in (
+                "suscríbete a sofascore pro",
+                "suscribete a sofascore pro",
+                "subscribe to sofascore pro",
+                "unlock ai insights",
+                "desbloquear con pro",
+                "desbloquear análisis con ia",
+                "hazte pro",
+            )
+        )
+        if auth_status in (401, 403) or (auth_ok is False and not parsed_ai.get("prob_1x2")):
+            reason = "Sesión de SofaScore no iniciada. Inicia sesión en tu cuenta PRO en la ventana aislada y pulsa Reanudar."
+            cdp_browser.trigger_auth_pause(reason, url=url)
+            return {"ok": False, "auth_required": True, "error": reason}
+        if paywall_hit and not parsed_ai.get("prob_1x2"):
+            reason = "Se detectó bloqueo de suscripción SofaScore PRO. Verifica tu cuenta PRO en la ventana aislada y pulsa Reanudar."
+            cdp_browser.trigger_auth_pause(reason, url=url)
+            return {"ok": False, "auth_required": True, "error": reason}
     return {"ok": True, "data": val}
+
+
+DEFAULT_TRIUNFOBET_URL = "https://triunfobet.com/altenar#/sport/66"
 
 
 async def extract_triunfobet_odds_cdp(
     home_team: str,
     away_team: str,
-    triunfobet_url: str = "https://www.triunfobet.com",
+    triunfobet_url: str = DEFAULT_TRIUNFOBET_URL,
     kickoff: Optional[str] = None,
     league: Optional[str] = None,
 ) -> Dict[str, Any]:
-    """Navega a TriunfoBet en la pestaña reciclada, busca con aliases.json (4 capas) y valida overround."""
-    target_url = (triunfobet_url or "https://www.triunfobet.com").strip()
+    """Navega directo a TriunfoBet Altenar (sport/66), busca con aliases.json (Shadow DOM + 4 capas) y valida overround."""
+    target_url = (triunfobet_url or DEFAULT_TRIUNFOBET_URL).strip()
     if not target_url.startswith("http"):
         target_url = f"https://{target_url}"
+    # Nunca quedarse en la portada genérica sin /altenar
+    if "triunfobet.com" in target_url.lower() and "/altenar" not in target_url.lower():
+        target_url = DEFAULT_TRIUNFOBET_URL
 
     q_home = normalize_name(home_team) or home_team
     q_away = normalize_name(away_team) or away_team
@@ -594,6 +631,43 @@ async def extract_triunfobet_odds_cdp(
         return {{ docs, crossOriginIframes }};
       }};
 
+      // Recorrido profundo incluyendo Shadow DOM abierto (Altenar) e iframes mismo origen
+      const collectRoots = (root, out = []) => {{
+        if (!root) return out;
+        out.push(root);
+        let all = [];
+        try {{ all = root.querySelectorAll('*'); }} catch (e) {{ return out; }}
+        for (const el of all) {{
+          if (el.shadowRoot) collectRoots(el.shadowRoot, out);
+        }}
+        return out;
+      }};
+
+      const queryAllDeep = (curDocs, selector) => {{
+        const hits = [];
+        for (const doc of curDocs) {{
+          const roots = collectRoots(doc, []);
+          for (const r of roots) {{
+            try {{
+              for (const el of r.querySelectorAll(selector)) hits.push(el);
+            }} catch (e) {{}}
+          }}
+        }}
+        return hits;
+      }};
+
+      const getDeepText = (curDocs) => {{
+        const parts = [];
+        for (const doc of curDocs) {{
+          if (doc.body && doc.body.innerText) parts.push(doc.body.innerText);
+          const roots = collectRoots(doc, []);
+          for (const r of roots) {{
+            if (r !== doc && r.textContent) parts.push(r.textContent);
+          }}
+        }}
+        return parts.join('\\n').slice(0, 32000);
+      }};
+
       const setReactInput = (el, value) => {{
         const proto = Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, 'value');
         if (proto && proto.set) proto.set.call(el, value);
@@ -628,64 +702,65 @@ async def extract_triunfobet_odds_cdp(
       // Si ya estamos viendo el partido directamente, saltar búsqueda
       let clickedEvent = false;
       const tryClickEvent = (curDocs) => {{
-        for (const doc of curDocs) {{
-          const nodes = Array.from(doc.querySelectorAll('a, button, [role="button"], [role="link"], div, li'));
-          const hits = [];
-          for (const el of nodes) {{
-            if (!el.offsetParent) continue;
-            const tx = (el.innerText || '').trim().replace(/\\s+/g, ' ');
-            if (tx.length < 6 || tx.length > 140) continue;
-            const n = norm(tx);
-            const okH = hasToken(n, homeTokens);
-            const okA = hasToken(n, awayTokens);
-            if (okH && okA) {{
-              hits.push({{ el, tx }});
-            }} else if ((okH || okA) && (/\\bvs\\.?\\b|\\s-\\s/i.test(tx)) && candidates.length < 8) {{
-              if (!candidates.includes(tx)) candidates.push(tx);
-            }}
+        const nodes = queryAllDeep(curDocs, 'a, button, [role="button"], [role="link"], div, li');
+        const hits = [];
+        for (const el of nodes) {{
+          if (!el.offsetParent && el.getBoundingClientRect().width === 0) continue;
+          const tx = (el.innerText || el.textContent || '').trim().replace(/\\s+/g, ' ');
+          if (tx.length < 6 || tx.length > 140) continue;
+          const n = norm(tx);
+          const okH = hasToken(n, homeTokens);
+          const okA = hasToken(n, awayTokens);
+          if (okH && okA) {{
+            hits.push({{ el, tx }});
+          }} else if ((okH || okA) && (/\\bvs\\.?\\b|\\s-\\s/i.test(tx)) && candidates.length < 8) {{
+            if (!candidates.includes(tx)) candidates.push(tx);
           }}
-          hits.sort((a, b) => a.tx.length - b.tx.length);
-          if (hits.length > 0) {{
-            hits[0].el.click();
-            return hits[0].tx.slice(0, 120);
-          }}
+        }}
+        hits.sort((a, b) => a.tx.length - b.tx.length);
+        if (hits.length > 0) {{
+          hits[0].el.click();
+          return hits[0].tx.slice(0, 120);
         }}
         return null;
       }};
 
       let clickedLabel = tryClickEvent(docs);
       if (!clickedLabel) {{
-        // Buscar icono/botón de búsqueda y/o input de búsqueda
-        let searchInput = null;
-        for (const doc of docs) {{
-          const inputs = Array.from(doc.querySelectorAll(
-            'input[type="search"], input[placeholder*="buscar" i], input[placeholder*="search" i], input[placeholder*="equipo" i], [class*="search" i] input'
-          ));
-          searchInput = inputs.find(el => el.offsetParent) || inputs[0] || null;
-          if (searchInput) break;
-        }}
+        // Priorizar placeholder exacto de TriunfoBet Altenar ("ingrese el nombre del equipo o de la liga")
+        const findSearchInput = (curDocs) => {{
+          const prioritized = [
+            'input[placeholder*="ingrese el nombre del equipo" i]',
+            'input[placeholder*="equipo o de la liga" i]',
+            'input[type="search"]',
+            'input[placeholder*="buscar" i]',
+            'input[placeholder*="search" i]',
+            'input[placeholder*="equipo" i]',
+            '[class*="search" i] input',
+          ];
+          for (const sel of prioritized) {{
+            const list = queryAllDeep(curDocs, sel);
+            const vis = list.find(el => el.offsetParent || el.getBoundingClientRect().width > 0);
+            if (vis) return vis;
+            if (list.length > 0) return list[0];
+          }}
+          return null;
+        }};
+        let searchInput = findSearchInput(docs);
         if (!searchInput) {{
-          for (const doc of docs) {{
-            const btns = Array.from(doc.querySelectorAll('button, [role="button"], a'));
-            const sBtn = btns.find(el => {{
-              if (!el.offsetParent) return false;
-              const lbl = ((el.getAttribute('aria-label') || '') + ' ' + (el.className || '') + ' ' + (el.innerText || '')).toLowerCase();
-              return lbl.includes('buscar') || lbl.includes('search');
-            }});
-            if (sBtn) {{
-              sBtn.click();
-              await sleep(900);
-              break;
-            }}
+          const btns = queryAllDeep(docs, 'button, [role="button"], a');
+          const sBtn = btns.find(el => {{
+            if (!el.offsetParent && el.getBoundingClientRect().width === 0) return false;
+            const lbl = ((el.getAttribute('aria-label') || '') + ' ' + (el.className || '') + ' ' + (el.innerText || '')).toLowerCase();
+            return lbl.includes('buscar') || lbl.includes('search');
+          }});
+          if (sBtn) {{
+            sBtn.click();
+            await sleep(700);
+            await waitNoSpin(2000);
           }}
           ({{ docs, crossOriginIframes }} = getDocs());
-          for (const doc of docs) {{
-            const inputs = Array.from(doc.querySelectorAll(
-              'input[type="search"], input[placeholder*="buscar" i], input[placeholder*="search" i], [class*="search" i] input'
-            ));
-            searchInput = inputs.find(el => el.offsetParent) || inputs[0] || null;
-            if (searchInput) break;
-          }}
+          searchInput = findSearchInput(docs);
         }}
 
         if (searchInput) {{
@@ -708,8 +783,8 @@ async def extract_triunfobet_odds_cdp(
         ({{ docs, crossOriginIframes }} = getDocs());
       }}
 
-      // Recolectar texto combinado para extracción de cuotas
-      const allText = docs.map(d => (d.body && d.body.innerText) ? d.body.innerText : '').join('\\n').slice(0, 28000);
+      // Recolectar texto combinado (DOM + Shadow DOM + iframes) para extracción de cuotas
+      const allText = getDeepText(docs);
       const parseOdds = (txt) => {{
         const matches = txt.match(/\\b([1-9]\\d?[.,]\\d{{2}})\\b/g) || [];
         return matches
@@ -814,8 +889,15 @@ async def extract_triunfobet_odds_cdp(
     """
 
     anchor_js = (
-        "const txt = (document.body && document.body.innerText) ? document.body.innerText : ''; "
-        "const hasSearch = Boolean(document.querySelector('input[type=\"search\"], input[placeholder*=\"buscar\" i], input[placeholder*=\"search\" i]')); "
+        "const walkText = (root) => { let t = ''; if (!root) return t; "
+        "if (root.innerText) t += root.innerText; "
+        "for (const el of (root.querySelectorAll ? root.querySelectorAll('*') : [])) { "
+        "if (el.shadowRoot) t += ' ' + walkText(el.shadowRoot); } return t; }; "
+        "const walkInput = (root) => { if (!root || !root.querySelector) return false; "
+        "if (root.querySelector('input[placeholder*=\"equipo o de la liga\" i], input[placeholder*=\"ingrese el nombre\" i], input[type=\"search\"], input[placeholder*=\"buscar\" i]')) return true; "
+        "for (const el of root.querySelectorAll('*')) { if (el.shadowRoot && walkInput(el.shadowRoot)) return true; } return false; }; "
+        "const txt = walkText(document); "
+        "const hasSearch = walkInput(document); "
         "const hasOdds = /\\b[1-9]\\d?[.,]\\d{2}\\b/.test(txt); "
         "const hasIframe = document.querySelectorAll('iframe').length > 0; "
         "return hasSearch || hasOdds || hasIframe || txt.trim().length > 250;"
@@ -987,7 +1069,7 @@ def _parse_form_list(form_list: Any) -> Tuple[str, List[str]]:
 
 async def audit_match_sofascore_triunfobet_cdp(
     match_id: str,
-    triunfobet_url: str = "https://www.triunfobet.com",
+    triunfobet_url: str = DEFAULT_TRIUNFOBET_URL,
     reason_tag: str = "CDP SofaScore Pro + TriunfoBet",
     apply_jitter: bool = False,
     total_events: int = 1,
@@ -1031,6 +1113,12 @@ async def audit_match_sofascore_triunfobet_cdp(
             slug=resolved.get("slug"),
             custom_id=resolved.get("custom_id"),
         )
+        if sofa_res.get("auth_required"):
+            diagnostic["auth_required"] = True
+            diagnostic["sofascore_status"] = "PAUSADO_AUTENTICACION"
+            diagnostic["triunfobet_detail"] = sofa_res.get("error") or "Inicia sesión en SofaScore PRO."
+            return None, diagnostic
+
         if sofa_res.get("antibot"):
             diagnostic["antibot"] = True
             diagnostic["sofascore_status"] = "PAUSADO_ANTIBOT"

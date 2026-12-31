@@ -101,6 +101,14 @@ class IsolatedCDPBrowser:
         self.last_log = f"PAUSADO_ANTIBOT: {reason}. Resuelve el reto manualmente en la ventana aislada."
         self._resume_event.clear()
 
+    def trigger_auth_pause(self, reason: str, url: Optional[str] = None) -> None:
+        self.state = "PAUSADO_AUTENTICACION"
+        self.pause_reason = reason
+        if url:
+            self.last_url = url
+        self.last_log = f"PAUSADO_AUTENTICACION: {reason}"
+        self._resume_event.clear()
+
     def resume(self) -> Dict[str, Any]:
         self.state = "IDLE"
         self.pause_reason = None
@@ -446,7 +454,7 @@ class IsolatedCDPBrowser:
         """Navega en la única pestaña reciclada, verifica anti-bot y evalúa JS en el DOM."""
         return await self.run_tab_script(url, js_expr, wait_s=wait_s, timeout_s=25.0, navigate=True)
 
-    async def check_sessions(self, triunfobet_url: str = "https://www.triunfobet.com") -> Dict[str, Any]:
+    async def check_sessions(self, triunfobet_url: str = "https://triunfobet.com/altenar#/sport/66") -> Dict[str, Any]:
         """Inspecciona estado del perfil persistente y sesiones activas en la instancia CDP."""
         alive = await self._is_cdp_alive()
         has_data = self.profile_has_session()
@@ -515,7 +523,7 @@ class IsolatedCDPBrowser:
         binary = find_chromium_binary()
         if not binary:
             return {"ok": False, "message": "No se encontró Microsoft Edge ni Google Chrome en Windows."}
-        target_urls = urls or ["https://www.sofascore.com/", "https://www.triunfobet.com/"]
+        target_urls = urls or ["https://www.sofascore.com/", "https://triunfobet.com/altenar#/sport/66"]
 
         if await self._is_cdp_alive():
             try:

@@ -59,17 +59,33 @@ export const TopHeader: React.FC<TopHeaderProps> = ({
 
   return (
     <header className="sticky top-0 z-30 bg-[#141D26]/95 backdrop-blur-md border-b border-[#22303C]">
-      {systemStatus?.state === 'PAUSADO_ANTIBOT' && (
-        <div className="bg-amber-500/15 border-b border-amber-500/40 px-5 py-2 flex items-center justify-between gap-3">
-          <div className="flex items-center gap-2 text-amber-200 text-xs font-medium">
-            <ShieldAlert className="w-4 h-4 shrink-0 text-amber-400" />
+      {(systemStatus?.state === 'PAUSADO_ANTIBOT' || systemStatus?.state === 'PAUSADO_AUTENTICACION') && (
+        <div className={`border-b px-5 py-2 flex items-center justify-between gap-3 ${
+          systemStatus.state === 'PAUSADO_AUTENTICACION'
+            ? 'bg-sky-500/15 border-sky-500/40'
+            : 'bg-amber-500/15 border-amber-500/40'
+        }`}>
+          <div className={`flex items-center gap-2 text-xs font-medium ${
+            systemStatus.state === 'PAUSADO_AUTENTICACION' ? 'text-sky-200' : 'text-amber-200'
+          }`}>
+            <ShieldAlert className={`w-4 h-4 shrink-0 ${
+              systemStatus.state === 'PAUSADO_AUTENTICACION' ? 'text-sky-400' : 'text-amber-400'
+            }`} />
             <span>
-              <strong>PAUSADO_ANTIBOT:</strong> {systemStatus.pause_reason || 'Reto detectado en Chromium.'} Resuelve el captcha manualmente antes de reanudar.
+              <strong>{systemStatus.state}:</strong>{' '}
+              {systemStatus.pause_reason ||
+                (systemStatus.state === 'PAUSADO_AUTENTICACION'
+                  ? 'Inicia sesión en tu cuenta PRO de SofaScore en la ventana aislada antes de reanudar.'
+                  : 'Reto detectado en Chromium. Resuelve el captcha manualmente antes de reanudar.')}
             </span>
           </div>
           <button
             onClick={onResumeSystem}
-            className="px-3 py-1 rounded-md bg-amber-500 text-slate-950 text-xs font-bold hover:bg-amber-400 transition-colors cursor-pointer"
+            className={`px-3 py-1 rounded-md text-slate-950 text-xs font-bold transition-colors cursor-pointer ${
+              systemStatus.state === 'PAUSADO_AUTENTICACION'
+                ? 'bg-sky-400 hover:bg-sky-300'
+                : 'bg-amber-500 hover:bg-amber-400'
+            }`}
           >
             Reanudar lote
           </button>

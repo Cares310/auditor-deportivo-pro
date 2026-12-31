@@ -142,8 +142,23 @@ DEFAULT_SETTINGS: Dict[str, Any] = {
     "daily_stop_loss_u": -3.0,
     "gemini_api_key": "",
     "data_source_mode": "espn_fast",
-    "triunfobet_url": "https://www.triunfobet.com",
+    "triunfobet_url": "https://triunfobet.com/altenar#/sport/66",
 }
+
+
+def _normalize_triunfobet_url(raw_url: str) -> str:
+    u = (raw_url or "").strip()
+    if not u:
+        return "https://triunfobet.com/altenar#/sport/66"
+    low = u.lower().rstrip("/")
+    if low in (
+        "https://triunfobet.com",
+        "https://www.triunfobet.com",
+        "http://triunfobet.com",
+        "http://www.triunfobet.com",
+    ) or ("triunfobet.com" in low and "/altenar" not in low):
+        return "https://triunfobet.com/altenar#/sport/66"
+    return u
 
 
 def get_settings() -> Dict[str, Any]:
@@ -156,6 +171,7 @@ def get_settings() -> Dict[str, Any]:
                 merged[r["key"]] = json.loads(r["value"])
             except (TypeError, json.JSONDecodeError):
                 merged[r["key"]] = r["value"]
+        merged["triunfobet_url"] = _normalize_triunfobet_url(str(merged.get("triunfobet_url") or ""))
         return merged
     finally:
         conn.close()

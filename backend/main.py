@@ -204,6 +204,12 @@ async def reaudit_match(match_id: str) -> Dict[str, Any]:
     updated = await run_serial_reaudit(match_id, reason_tag="Re-auditoría")
     if not updated:
         raise HTTPException(status_code=500, detail="No se pudo re-auditar el partido.")
+    if isinstance(updated, dict) and updated.get("__auth_pause"):
+        diag = updated.get("cdp_diagnostic") or {}
+        raise HTTPException(
+            status_code=401,
+            detail=f"PAUSADO_AUTENTICACION: {diag.get('triunfobet_detail') or 'Inicia sesión en SofaScore PRO en la ventana aislada.'}",
+        )
     if isinstance(updated, dict) and updated.get("__antibot"):
         diag = updated.get("cdp_diagnostic") or {}
         raise HTTPException(
@@ -316,9 +322,13 @@ async def audit_all_action(payload: BatchAuditRequest) -> Dict[str, Any]:
     audited = []
     diagnostics: List[Dict[str, Any]] = []
     paused_antibot = False
+    paused_auth = False
     for idx, mid in enumerate(targets):
         if cdp_browser.state == "PAUSADO_ANTIBOT":
             paused_antibot = True
+            break
+        if cdp_browser.state == "PAUSADO_AUTENTICACION":
+            paused_auth = True
             break
         updated = await run_serial_reaudit(
             mid,
@@ -326,6 +336,10 @@ async def audit_all_action(payload: BatchAuditRequest) -> Dict[str, Any]:
             apply_jitter=(idx > 0),
             total_events=len(targets),
         )
+        if isinstance(updated, dict) and updated.get("__auth_pause"):
+            paused_auth = True
+            diagnostics.append({"match_id": mid, **(updated.get("cdp_diagnostic") or {})})
+            break
         if isinstance(updated, dict) and updated.get("__antibot"):
             paused_antibot = True
             diagnostics.append({"match_id": mid, **(updated.get("cdp_diagnostic") or {})})
@@ -344,6 +358,18 @@ async def audit_all_action(payload: BatchAuditRequest) -> Dict[str, Any]:
             first_msg = next((d.get("triunfobet_detail") for d in diagnostics if d.get("triunfobet_detail")), "")
             if first_msg:
                 extra += f" Nota: {first_msg}"
+
+    if paused_auth:
+        return {
+            "date": payload.date,
+            "audited_count": len(audited),
+            "skipped_count": skipped,
+            "audited_ids": audited,
+            "paused_antibot": False,
+            "paused_auth": True,
+            "diagnostics": diagnostics,
+            "message": f"PAUSADO_AUTENTICACION tras {len(audited)} partido(s). Inicia sesión en SofaScore PRO en la ventana aislada y reanuda.{extra}",
+        }
 
     if paused_antibot:
         return {
@@ -459,14 +485,14 @@ def update_settings(payload: Dict[str, Any]) -> Dict[str, Any]:
 
 @app.get("/api/system/sessions")
 async def system_sessions() -> Dict[str, Any]:
-    tb_url = str(get_settings().get("triunfobet_url") or "https://www.triunfobet.com")
+    tb_url = str(get_settings().get("triunfobet_url") or "https://triunfobet.com/altenar#/sport/66")
     return await cdp_browser.check_sessions(triunfobet_url=tb_url)
 
 
 @app.post("/api/system/open-browser")
 async def open_browser_manual() -> Dict[str, Any]:
     current = get_settings()
-    tb_url = str(current.get("triunfobet_url") or "https://www.triunfobet.com")
+    tb_url = str(current.get("triunfobet_url") or "https://triunfobet.com/altenar#/sport/66")
     res = await cdp_browser.open_visible_session(["https://www.sofascore.com/", tb_url])
     if res.get("ok"):
         save_settings({"data_source_mode": "cdp_sofascore_triunfobet"})

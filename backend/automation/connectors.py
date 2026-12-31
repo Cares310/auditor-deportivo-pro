@@ -64,7 +64,7 @@ async def run_serial_reaudit(
     if use_cdp:
         from automation.sofascore_triunfobet import audit_match_sofascore_triunfobet_cdp
 
-        tb_url = str(settings.get("triunfobet_url") or "https://www.triunfobet.com")
+        tb_url = str(settings.get("triunfobet_url") or "https://triunfobet.com/altenar#/sport/66")
         detail, diagnostic = await audit_match_sofascore_triunfobet_cdp(
             match_id,
             triunfobet_url=tb_url,
@@ -73,7 +73,8 @@ async def run_serial_reaudit(
             total_events=total_events,
         )
         if detail is None:
-            # Si fue pausa anti-bot, propagar estado sin borrar datos existentes
+            if diagnostic.get("auth_required"):
+                return {"__auth_pause": True, "cdp_diagnostic": diagnostic}
             if diagnostic.get("antibot"):
                 return {"__antibot": True, "cdp_diagnostic": diagnostic}
             return None
