@@ -327,8 +327,10 @@ class IsolatedCDPBrowser:
         timeout_s: float = 20.0,
         quiet_ms: int = 1300,
         navigate: bool = True,
+        cushion_s: float = 4.0,
+        extract_timeout_s: float = 120.0,
     ) -> Dict[str, Any]:
-        """Navega en la única pestaña reciclada aplicando las 4 fases obligatorias + 1 recarga controlada."""
+        """Navega en la única pestaña reciclada aplicando las 4 fases + colchón de 3-5s + 1 recarga controlada."""
         if not WEBSOCKETS_AVAILABLE:
             return {"ok": False, "error": "Módulo websockets no disponible."}
         async with self._lock:
@@ -393,7 +395,12 @@ class IsolatedCDPBrowser:
                                 "error": f"TIMEOUT_CARGA: las anclas reales no aparecieron tras recarga controlada ({timeout_s:.0f}s).",
                             }
 
-                    # Evaluar extracción una vez el DOM está listo y quieto
+                    # Colchón extra de estabilidad (3–5 s) tras aparecer ancla antes de extraer DOM
+                    if cushion_s > 0:
+                        self.last_log = f"Ancla detectada; esperando colchón de estabilidad ({cushion_s:.0f}s)…"
+                        await asyncio.sleep(cushion_s)
+
+                    # Evaluar extracción una vez el DOM está listo, quieto y estabilizado
                     res = await self._cdp_call(
                         ws,
                         "Runtime.evaluate",
@@ -402,7 +409,7 @@ class IsolatedCDPBrowser:
                             "awaitPromise": True,
                             "returnByValue": True,
                         },
-                        timeout_s=45.0,
+                        timeout_s=extract_timeout_s,
                     )
                     if res.get("exceptionDetails"):
                         exc_desc = (

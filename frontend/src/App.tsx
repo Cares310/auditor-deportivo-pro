@@ -399,13 +399,99 @@ function App() {
     }
   };
 
+  const runSerialQueue = useCallback(
+    async (rawQueue: MatchSummaryItem[], targetDate: string, originLabel: string) => {
+      const queue = [...rawQueue].sort((a, b) =>
+        (a.kickoff_iso || '').localeCompare(b.kickoff_iso || '')
+      );
+      if (!queue.length) return;
+      stopFlag.current = false;
+      setDock({
+        active: true,
+        label: `Auditando partido 1 de ${queue.length} — ${queue[0].partido}`,
+        current: 0,
+        total: queue.length,
+        ramMb: systemStatus?.last_ram_mb || 0,
+        jitterText: `Espera real: 20s IA / 75s TB · Jitter ${settings.jitter_min_s}–${settings.jitter_max_s} s`,
+        paused: false,
+        logs: [`[${new Date().toLocaleTimeString()}] ${originLabel}: iniciando auditoría serial de ${queue.length} partido(s)...`],
+      });
+      try {
+        for (let i = 0; i < queue.length; i++) {
+          if (stopFlag.current) {
+            notify(`Cola detenida tras ${i} partido(s).`, 'info');
+            break;
+          }
+          const m = queue[i];
+          setDock((d) => ({
+            ...d,
+            label: `Auditando partido ${i + 1} de ${queue.length} — ${m.partido}`,
+            current: i,
+            logs: [...d.logs, `[${new Date().toLocaleTimeString()}] Auditando ${m.partido}...`],
+          }));
+          try {
+            const res = await api.reauditMatch(m.id);
+            const diag = res.cdp_diagnostic;
+            const suffix =
+              diag && diag.mode === 'cdp_sofascore_triunfobet'
+                ? ` [${diag.sofascore_ai_found ? 'IA Pro' : 'SIN IA'} · ${diag.triunfobet_status === 'OK' ? 'TriunfoBet OK' : diag.triunfobet_status}]`
+                : '';
+            setDock((d) => ({
+              ...d,
+              current: i + 1,
+              logs: [...d.logs, `[${new Date().toLocaleTimeString()}] ✓ ${m.partido}${suffix}`],
+            }));
+            // Refresca la tabla del Resumen del Día en tiempo real partido por partido
+            const partialDay = await api.getMatches(targetDate);
+            setDayData(partialDay);
+          } catch (matchErr: any) {
+            const msg = String(matchErr?.message || matchErr);
+            if (msg.includes('PAUSADO_ANTIBOT') || msg.includes('PAUSADO_AUTENTICACION')) {
+              await loadAll(targetDate);
+              notify(msg, 'error');
+              return;
+            }
+            setDock((d) => ({
+              ...d,
+              current: i + 1,
+              logs: [...d.logs, `[${new Date().toLocaleTimeString()}] ⚠ ${m.partido}: ${msg}`],
+            }));
+          }
+        }
+        await loadAll(targetDate);
+        if (!stopFlag.current) {
+          notify(`Auditoría serial completada (${queue.length} partido(s)).`, 'ok');
+        }
+      } finally {
+        setTimeout(() => setDock(IDLE_DOCK), 900);
+      }
+    },
+    [loadAll, notify, settings.jitter_max_s, settings.jitter_min_s, systemStatus?.last_ram_mb]
+  );
+
   const handleFetchCalendar = async (overrideDate?: string) => {
     const target = overrideDate || selectedDate;
     setLoading(true);
     try {
       const res = await api.fetchCalendar(target, false);
-      notify(res.message, 'info');
-      await loadAll(target);
+      const freshDay = await api.getMatches(target);
+      setDayData(freshDay);
+      setLoading(false);
+
+      // Corrección 2: encolar y auditar automáticamente todos los partidos nuevos/pendientes (sin tocar los LISTO)
+      const pending = (freshDay.matches || []).filter(
+        (m) =>
+          m.estado_auditoria !== 'LISTO' &&
+          m.estado_partido !== 'EN VIVO' &&
+          m.estado_partido !== 'FINALIZADO'
+      );
+      if (pending.length > 0) {
+        notify(`${res.message} Iniciando auditoría automática de ${pending.length} partido(s)…`, 'info');
+        await runSerialQueue(pending, target, 'Calendario / Agenda');
+      } else {
+        notify(`${res.message} Todos los partidos ya estaban auditados en caché.`, 'ok');
+        await loadAll(target);
+      }
     } catch (e: any) {
       await loadAll(selectedDate);
       notify(e.message, 'error');
@@ -422,64 +508,17 @@ function App() {
   };
 
   const handleAuditAll = async () => {
-    const queue = allMatches
-      .filter(
-        (m) =>
-          m.estado_partido !== 'EN VIVO' &&
-          m.estado_partido !== 'FINALIZADO' &&
-          (forceGlobal || m.estado_auditoria !== 'LISTO')
-      )
-      .sort((a, b) => (a.kickoff_iso || '').localeCompare(b.kickoff_iso || ''));
+    const queue = allMatches.filter(
+      (m) =>
+        m.estado_partido !== 'EN VIVO' &&
+        m.estado_partido !== 'FINALIZADO' &&
+        (forceGlobal || m.estado_auditoria !== 'LISTO')
+    );
     if (!queue.length) {
       notify('No hay partidos pendientes para auditar. Marca "Forzar re-auditoría global" para reconstruir.', 'info');
       return;
     }
-    stopFlag.current = false;
-    setDock({
-      active: true,
-      label: `Partido 1 de ${queue.length} — ${queue[0].partido}`,
-      current: 0,
-      total: queue.length,
-      ramMb: systemStatus?.last_ram_mb || 0,
-      jitterText: `Pausa jitter: ${settings.jitter_min_s}–${settings.jitter_max_s} s`,
-      paused: false,
-      logs: [`[${new Date().toLocaleTimeString()}] Iniciando cola serial de ${queue.length} partido(s)...`],
-    });
-    try {
-      for (let i = 0; i < queue.length; i++) {
-        if (stopFlag.current) {
-          notify(`Cola detenida tras ${i} partido(s).`, 'info');
-          break;
-        }
-        const m = queue[i];
-        setDock((d) => ({
-          ...d,
-          label: `Partido ${i + 1} de ${queue.length} — ${m.partido}`,
-          current: i,
-          logs: [...d.logs, `[${new Date().toLocaleTimeString()}] Auditando ${m.partido}...`],
-        }));
-        const res = await api.reauditMatch(m.id);
-        const diag = res.cdp_diagnostic;
-        const suffix =
-          diag && diag.mode === 'cdp_sofascore_triunfobet'
-            ? ` [${diag.sofascore_ai_found ? 'IA Pro' : 'API'} · ${diag.triunfobet_status === 'OK' ? 'TriunfoBet OK' : diag.triunfobet_status}]`
-            : '';
-        setDock((d) => ({
-          ...d,
-          current: i + 1,
-          logs: [...d.logs, `[${new Date().toLocaleTimeString()}] ✓ Completado ${m.partido}${suffix}`],
-        }));
-      }
-      await loadAll(selectedDate);
-      if (!stopFlag.current) {
-        notify(`Auditoría serial completada (${queue.length} partido(s)).`, 'ok');
-      }
-    } catch (e: any) {
-      await loadAll(selectedDate);
-      notify(e.message, 'error');
-    } finally {
-      setTimeout(() => setDock(IDLE_DOCK), 900);
-    }
+    await runSerialQueue(queue, selectedDate, 'Auditar todos');
   };
 
   const handleSettle = async () => {

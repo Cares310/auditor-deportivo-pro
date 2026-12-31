@@ -548,24 +548,39 @@ async def extract_sofascore_match_cdp(
         if (tabEl) {{
           tabEl.click();
           aiClicked = true;
-          await sleep(1200);
+          // Espera dinámica hasta 20s a que desaparezcan skeletons y aparezca AI match forecast / win probability
+          const aiDeadline = Date.now() + 20000;
+          while (Date.now() < aiDeadline) {{
+            const bodyLow = ((document.body && document.body.innerText) ? document.body.innerText : '').toLowerCase();
+            const hasSkeleton = Boolean(document.querySelector('[role="progressbar"], [aria-busy="true"], [class*="skeleton" i]'));
+            const hasForecast = bodyLow.includes('ai match forecast') || bodyLow.includes('full-time win probability')
+              || bodyLow.includes('previsión del partido de la ia') || bodyLow.includes('prevision del partido de la ia')
+              || bodyLow.includes('probabilidad de victoria');
+            if (hasForecast && !hasSkeleton) break;
+            await sleep(350);
+          }}
+          // Colchón extra de estabilidad de 4s antes de leer
+          await sleep(4000);
         }}
-        const topText = (document.body && document.body.innerText) ? document.body.innerText.slice(0, 8000) : '';
-        // Scroll vertical progresivo para disparar carga diferida inferior sin usar ratón físico
-        const maxH = Math.max(document.body ? document.body.scrollHeight : 0, 1200);
-        window.scrollTo(0, Math.round(maxH * 0.45));
-        await sleep(350);
-        window.scrollTo(0, Math.round(maxH * 0.85));
-        await sleep(400);
-        const bottomText = (document.body && document.body.innerText) ? document.body.innerText.slice(0, 12000) : '';
+        // Scroll lento y progresivo por tramos (~65% de viewport) con pausas fijas de 2s
+        const chunks = [];
+        chunks.push((document.body && document.body.innerText) ? document.body.innerText.slice(0, 12000) : '');
+        const stepH = Math.max(400, Math.round((window.innerHeight || 800) * 0.65));
+        const maxH = Math.max(document.body ? document.body.scrollHeight : 0, stepH * 2);
+        let steps = 0;
+        for (let y = stepH; y < maxH && steps < 5; y += stepH, steps++) {{
+          window.scrollTo(0, y);
+          await sleep(2000);
+          chunks.push((document.body && document.body.innerText) ? document.body.innerText.slice(0, 12000) : '');
+        }}
         window.scrollTo(0, 0);
-        aiText = bottomText.length >= topText.length ? bottomText : (topText + '\\n' + bottomText);
+        aiText = chunks.reduce((best, cur) => (cur.length >= best.length ? cur : best), '');
 
         // Cambiar a pestaña Alineaciones para confirmar etiquetas POSIBLES / CONFIRMADAS en el DOM
         const luTab = findTab(/^(alineaciones|lineups)$/i);
         if (luTab) {{
           luTab.click();
-          await sleep(900);
+          await sleep(2000);
           const luTxt = (document.body && document.body.innerText) ? document.body.innerText.slice(0, 3500).toLowerCase() : '';
           if (luTxt.includes('confirmada') || luTxt.includes('confirmed')) lineupDomStatus = 'CONFIRMADAS';
           else if (luTxt.includes('posible') || luTxt.includes('probable') || luTxt.includes('predicted')) lineupDomStatus = 'POSIBLES';
@@ -601,8 +616,10 @@ async def extract_sofascore_match_cdp(
         url,
         anchor_js=anchor_js,
         extract_js=js,
-        timeout_s=22.0,
+        timeout_s=20.0,
         quiet_ms=1300,
+        cushion_s=4.0,
+        extract_timeout_s=90.0,
     )
     if not res.get("ok"):
         return {
@@ -900,14 +917,48 @@ async def extract_triunfobet_odds_cdp(
 
       if (clickedLabel) {{
         clickedEvent = true;
-        // Esperar navegación SPA Altenar hacia #/sport/66/.../event/{id}
-        const navDl = Date.now() + 4500;
-        while (Date.now() < navDl) {{
-          if (location.href.includes('/event/')) break;
-          await sleep(250);
+        // Esperar hasta 75s tras abrir el partido a que cargue /event/{id} y rendericen los mercados reales
+        const postDeadline = Date.now() + 75000;
+        let marketReady = false;
+        while (Date.now() < postDeadline) {{
+          ({{ docs, crossOriginIframes }} = getDocs());
+          if (location.href.includes('/event/')) {{
+            const txtCheck = getDeepText(docs).toLowerCase();
+            const hasMarketAnchor = txtCheck.includes('1x2') || txtCheck.includes('total de goles') || txtCheck.includes('doble oportunidad');
+            const hasNumericOdds = /[+-]\\d{{3,4}}|\\b[1-9]\\d?[.,]\\d{{2}}\\b/.test(txtCheck);
+            const hasSpin = Boolean(queryAllDeep(docs, '[role="progressbar"], [aria-busy="true"], [class*="skeleton" i]').find(e => e.offsetParent));
+            if (hasMarketAnchor && hasNumericOdds && !hasSpin) {{
+              marketReady = true;
+              break;
+            }}
+          }}
+          await sleep(500);
         }}
-        await sleep(900);
-        await waitNoSpin(3200);
+        if (!marketReady) {{
+          return {{
+            pageUrl: location.href,
+            pageTitle: document.title || '',
+            crossOriginIframes,
+            clickedEvent: true,
+            clickedLabel,
+            candidates,
+            timedOutAfterOpen: true,
+            has1x2: false,
+            odds_1x2: [],
+          }};
+        }}
+        // Colchón de estabilidad de 4s antes de scrollear y leer mercados
+        await sleep(4000);
+        // Scroll lento y progresivo por tramos (~60% viewport) con pausa fija de 2s por tramo
+        const stepH = Math.max(400, Math.round((window.innerHeight || 800) * 0.6));
+        const maxH = Math.max(document.body ? document.body.scrollHeight : 0, stepH * 3);
+        let steps = 0;
+        for (let y = stepH; y < maxH && steps < 4; y += stepH, steps++) {{
+          window.scrollTo(0, y);
+          await sleep(2000);
+        }}
+        window.scrollTo(0, 0);
+        await sleep(600);
         ({{ docs, crossOriginIframes }} = getDocs());
       }}
 
@@ -1074,8 +1125,10 @@ async def extract_triunfobet_odds_cdp(
         target_url,
         anchor_js=anchor_js,
         extract_js=js,
-        timeout_s=22.0,
+        timeout_s=75.0,
         quiet_ms=1300,
+        cushion_s=4.0,
+        extract_timeout_s=180.0,
     )
     if not res.get("ok"):
         return {
@@ -1096,6 +1149,15 @@ async def extract_triunfobet_odds_cdp(
             "ok": False,
             "triunfobet_status": "RESPUESTA_INVALIDA",
             "triunfobet_detail": "Respuesta inesperada del DOM de TriunfoBet.",
+        }
+
+    if val.get("timedOutAfterOpen"):
+        return {
+            "ok": False,
+            "timeout": True,
+            "triunfobet_status": "TIMEOUT_CARGA",
+            "triunfobet_detail": "Timeout en TriunfoBet tras 75s esperando mercados después de abrir el partido.",
+            "page_title": val.get("pageTitle"),
         }
 
     # Validar emparejamiento 4 capas en Python (incluye nombres cortos de Altenar ej. 'Swansea' -> 'Swansea City')
@@ -1580,15 +1642,30 @@ async def audit_match_sofascore_triunfobet_cdp(
             raw.triunfobet.corners_ou = odds_new["corners_ou"]
         if odds_new.get("tarjetas_ou"):
             raw.triunfobet.tarjetas_ou = odds_new["tarjetas_ou"]
+        # Regla anti-silencio: si TriunfoBet cargó OK pero faltó AI match forecast en SofaScore, marcar REAUDITAR
+        if not diagnostic.get("sofascore_ai_found"):
+            override_audit_status = "REAUDITAR"
+            override_calidad = "REAUDITAR"
+            override_match_detail = "[SIN_IA_SOFASCORE] No se renderizó AI match forecast / Full-time win probability en SofaScore tras 20s."
     elif tb_status == "REVISAR_MATCH":
         force_match_status = "REVISAR_MATCH"
         raw.operator_match_name = tb_res.get("candidate_name") or raw.operator_match_name
         override_audit_status = "REVISAR"
         override_match_detail = diagnostic["triunfobet_detail"]
-    elif tb_status in ("OVERROUND_INVALIDO", "TIMEOUT_CARGA", "CUOTAS_INCOMPLETAS"):
-        override_audit_status = "REAUDITAR"
-        override_calidad = "REAUDITAR"
-        override_match_detail = f"[{tb_status}] {diagnostic['triunfobet_detail']}"
+    else:
+        # Regla anti-silencio: cualquier fallo de cuotas críticas en TriunfoBet se marca REAUDITAR con el motivo exacto
+        has_manual_tb = (
+            str(raw.triunfobet.fuente or "").lower() == "triunfobet"
+            and len(raw.triunfobet.odds_1x2 or {}) == 3
+        )
+        if not has_manual_tb:
+            override_audit_status = "REAUDITAR"
+            override_calidad = "REAUDITAR"
+            override_match_detail = f"[{tb_status}] {diagnostic['triunfobet_detail'] or 'No se obtuvieron cuotas de TriunfoBet tras 75s.'}"
+        elif not diagnostic.get("sofascore_ai_found"):
+            override_audit_status = "REAUDITAR"
+            override_calidad = "REAUDITAR"
+            override_match_detail = "[SIN_IA_SOFASCORE] No se renderizó AI match forecast en SofaScore tras 20s."
 
     short_months = ["ene", "feb", "mar", "abr", "may", "jun", "jul", "ago", "sep", "oct", "nov", "dic"]
     now = dt.datetime.now()
