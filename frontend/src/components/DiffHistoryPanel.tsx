@@ -55,9 +55,14 @@ export const DiffHistoryPanel: React.FC<DiffHistoryPanelProps> = ({ passes }) =>
       {/* Diff Content */}
       <div className="rounded-xl border border-[#243240] bg-[#0F171E] p-4 space-y-4">
         <div className="flex flex-wrap items-center justify-between gap-2">
-          <div className="flex items-center gap-2 text-xs text-slate-200">
+          <div className="flex items-center gap-2 text-xs text-slate-200 flex-wrap">
             <GitCompare className="w-4 h-4 text-[#2DD4BF]" />
             <span className="font-semibold">{diff.summary}</span>
+            {diff.steam_move && (
+              <span className="px-2 py-0.5 rounded-full bg-rose-500/20 border border-rose-500/45 text-rose-300 text-[10px] font-bold">
+                STEAM MOVE {diff.max_imp_move_pct ? `(${diff.max_imp_move_pct}%)` : ''}
+              </span>
+            )}
           </div>
           <QualityBadge value={active.calidad} />
         </div>

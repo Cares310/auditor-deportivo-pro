@@ -31,7 +31,7 @@ from excel_exporter import export_date_excel
 from live_data import LEAGUE_CATALOG, american_to_decimal
 from matcher import delete_alias, match_entity, save_alias
 from updater import parse_version
-from math_engine import auditar_partido, calc_novig_dict, calcular_poisson, classify_margin
+from math_engine import auditar_partido, calc_kelly_stake, calc_novig_dict, calcular_poisson, classify_margin
 from models import MatchInput
 from news_radar import classify_signal, parse_rss_xml
 
@@ -302,5 +302,55 @@ def test_v12_leagues_updater_and_odds_edit():
     conn = get_conn()
     conn.execute("DELETE FROM audit_passes WHERE match_id = ?", ("test-odds-edit",))
     conn.execute("DELETE FROM matches WHERE id = ?", ("test-odds-edit",))
+    conn.commit()
+    conn.close()
+
+
+def test_v13_dixon_coles_kelly_steam_move_and_clv():
+    # Dixon-Coles renormalization & metadata
+    p = calcular_poisson(1.4, 1.1)
+    assert p["dixon_coles_rho"] == -0.06
+    assert abs((p["probs"]["1"] + p["probs"]["X"] + p["probs"]["2"]) - 1.0) < 0.01
+
+    # Fractional Kelly (1/4 Kelly capped at 3%)
+    k = calc_kelly_stake(0.67, 1.55, bankroll=100.0, kelly_fraction=0.25, max_stake_pct=3.0)
+    assert k["recomendado"] is True
+    assert 0.5 < k["pct_banca"] <= 3.0
+    k_neg = calc_kelly_stake(0.50, 1.80, bankroll=100.0)
+    assert k_neg["recomendado"] is False
+
+    # Steam Move >= 4% implied probability shift
+    m1 = _fulham_arsenal_input()
+    prev_pass = {
+        "odds_1x2_json": '{"1": 6.33, "X": 4.00, "2": 1.55}',
+        "novig_1x2_json": '{"1": 0.15, "X": 0.24, "2": 0.61}',
+        "lineup_snapshot_json": '{"estado": "POSIBLES", "bajas_confirmadas": [], "jugadores_clave_confirmados": []}',
+        "mejor_ev": 0.0385,
+        "calidad": "CALIDAD A",
+    }
+    m2 = m1.model_copy(deep=True)
+    m2.triunfobet.odds_1x2["2"] = 1.40  # 1/1.40 - 1/1.55 = 0.0691 (~6.9% steam move)
+    diff = compute_pass_diff(prev_pass, m2, auditar_partido(m2))
+    assert diff["steam_move"] is True
+    assert diff["max_imp_move_pct"] >= 4.0
+
+    # CLV, Stop-Loss & Market Calibration in history balance
+    init_db()
+    seed_initial_data()
+    hb = get_history_balance(dt.date.today().isoformat())
+    assert "avg_clv_pct" in hb["balance"]
+    assert "stop_loss_triggered" in hb["balance"]
+    assert "calibracion_mercados" in hb and len(hb["calibracion_mercados"]) == 4
+
+    # Previa adelantada auto-label when auditing tomorrow's match today
+    tomorrow = (dt.date.today() + dt.timedelta(days=1)).isoformat()
+    m_tmrw = _fulham_arsenal_input()
+    m_tmrw.match_id = "test-previa-adelantada"
+    m_tmrw.fecha_hora = f"{tomorrow}T15:00:00"
+    saved = save_audit_pass(m_tmrw, match_id="test-previa-adelantada")
+    assert "Previa adelantada" in saved["passes"][-1]["label"]
+    conn = get_conn()
+    conn.execute("DELETE FROM audit_passes WHERE match_id = ?", ("test-previa-adelantada",))
+    conn.execute("DELETE FROM matches WHERE id = ?", ("test-previa-adelantada",))
     conn.commit()
     conn.close()

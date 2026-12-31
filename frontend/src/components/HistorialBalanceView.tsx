@@ -95,21 +95,51 @@ export const HistorialBalanceView: React.FC<HistorialBalanceViewProps> = ({
         </div>
       </div>
 
+      {/* Alerta Stop-Loss Diario */}
+      {b?.stop_loss_triggered && (
+        <div className="rounded-lg bg-rose-500/15 border border-rose-500/45 px-4 py-2.5 text-xs text-rose-200 font-medium">
+          <strong>STOP-LOSS DIARIO ALCANZADO:</strong> El balance neto ({b.net_units.toFixed(2)}u) alcanzó el límite configurado ({b.stop_loss_u?.toFixed(2)}u). Se recomienda frenar por hoy y no perseguir pérdidas.
+        </div>
+      )}
+
       {/* Balance KPI Cards */}
       {b && (
-        <div className="grid grid-cols-2 lg:grid-cols-5 gap-3.5">
+        <div className="grid grid-cols-2 lg:grid-cols-6 gap-3.5">
           {[
             { label: 'Picks Jugados', val: b.total_picks, cls: 'text-white' },
             { label: 'Unidades Arriesgadas', val: b.units_staked.toFixed(2), cls: 'text-slate-200' },
             { label: 'Unidades Retornadas', val: b.units_returned.toFixed(2), cls: 'text-[#2DD4BF]' },
             { label: 'Balance Neto', val: `${b.net_units >= 0 ? '+' : ''}${b.net_units.toFixed(2)}`, cls: b.net_units >= 0 ? 'text-emerald-400' : 'text-rose-400' },
             { label: 'ROI Diario', val: `${b.roi_pct >= 0 ? '+' : ''}${b.roi_pct.toFixed(1)}%`, cls: b.roi_pct >= 0 ? 'text-emerald-400' : 'text-rose-400' },
+            { label: 'CLV Promedio', val: `${(b.avg_clv_pct ?? 0) >= 0 ? '+' : ''}${(b.avg_clv_pct ?? 0).toFixed(2)}%`, cls: (b.avg_clv_pct ?? 0) >= 0 ? 'text-emerald-400' : 'text-amber-300' },
           ].map((k) => (
             <div key={k.label} className="rounded-xl bg-[#16202A] border border-[#243240] p-4">
               <div className="text-[11px] text-slate-400">{k.label}</div>
-              <div className={`text-2xl font-bold tabular-nums mt-1 ${k.cls}`}>{k.val}</div>
+              <div className={`text-xl font-bold tabular-nums mt-1 ${k.cls}`}>{k.val}</div>
             </div>
           ))}
+        </div>
+      )}
+
+      {/* Calibración por Mercado */}
+      {data?.calibracion_mercados && (
+        <div className="rounded-xl bg-[#16202A] border border-[#243240] p-4">
+          <div className="text-xs font-bold uppercase tracking-wider text-slate-300 mb-3">
+            Calibración y Rendimiento por Mercado
+          </div>
+          <div className="grid grid-cols-2 lg:grid-cols-4 gap-2.5 text-xs tabular-nums">
+            {data.calibracion_mercados.map((cm) => (
+              <div key={cm.mercado} className="p-3 rounded-lg bg-[#0F171E] border border-[#243240]">
+                <div className="text-[11px] font-semibold text-white">{cm.mercado}</div>
+                <div className="mt-1 flex justify-between text-[11px] text-slate-400">
+                  <span>{cm.verde}V-{cm.rojo}R ({cm.total})</span>
+                  <span className={cm.net_units >= 0 ? 'text-emerald-400 font-bold' : 'text-rose-400 font-bold'}>
+                    {cm.net_units >= 0 ? '+' : ''}{cm.net_units.toFixed(2)}u
+                  </span>
+                </div>
+              </div>
+            ))}
+          </div>
         </div>
       )}
 

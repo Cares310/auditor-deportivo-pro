@@ -72,11 +72,18 @@ async def parse_screenshots(files: List[Dict[str, Any]]) -> Dict[str, Any]:
     """Procesa hasta 3 capturas (2 SofaScore Pro IA + 1 Triunfobet) usando Gemini Vision si GEMINI_API_KEY está activa."""
     api_key = os.getenv("GEMINI_API_KEY", "").strip()
     if not api_key:
+        try:
+            from database import get_settings
+
+            api_key = str(get_settings().get("gemini_api_key") or "").strip()
+        except Exception:
+            api_key = ""
+    if not api_key:
         return {
             "mode": "template_fallback",
             "message": (
-                f"Se recibieron {len(files)} captura(s). Configura la variable de entorno "
-                "GEMINI_API_KEY para activar extracción automática OCR/VLM. Se cargó la plantilla lista para editar."
+                f"Se recibieron {len(files)} captura(s). Agrega tu GEMINI_API_KEY en Configuración "
+                "para activar extracción automática OCR/VLM. Se cargó la plantilla lista para editar."
             ),
             "files_received": [f["filename"] for f in files],
             "extracted_json": build_default_template(),

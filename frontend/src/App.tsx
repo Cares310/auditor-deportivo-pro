@@ -46,10 +46,21 @@ const IDLE_DOCK: DockState = {
   logs: [],
 };
 
+function localIsoDate(offsetDays = 0): string {
+  const d = new Date();
+  d.setDate(d.getDate() + offsetDays);
+  const y = d.getFullYear();
+  const m = String(d.getMonth() + 1).padStart(2, '0');
+  const day = String(d.getDate()).padStart(2, '0');
+  return `${y}-${m}-${day}`;
+}
+
 function App() {
+  const todayDate = useMemo(() => localIsoDate(0), []);
+  const tomorrowDate = useMemo(() => localIsoDate(1), []);
   const [activeTab, setActiveTab] = useState<NavTab>('inicio');
   const [searchQuery, setSearchQuery] = useState('');
-  const [selectedDate, setSelectedDate] = useState<string>(() => new Date().toISOString().slice(0, 10));
+  const [selectedDate, setSelectedDate] = useState<string>(() => localIsoDate(0));
   const [availableDates, setAvailableDates] = useState<string[]>([]);
   const [dayData, setDayData] = useState<DaySummaryResponse | null>(null);
   const [analytics, setAnalytics] = useState<DashboardAnalytics | null>(null);
@@ -354,17 +365,25 @@ function App() {
     }
   };
 
-  const handleFetchCalendar = async () => {
+  const handleFetchCalendar = async (overrideDate?: string) => {
+    const target = overrideDate || selectedDate;
     setLoading(true);
     try {
-      const res = await api.fetchCalendar(selectedDate, false);
+      const res = await api.fetchCalendar(target, false);
       notify(res.message, 'info');
-      await loadAll(selectedDate);
+      await loadAll(target);
     } catch (e: any) {
       notify(e.message, 'error');
     } finally {
       setLoading(false);
     }
+  };
+
+  const handleJumpTomorrowAndFetch = async () => {
+    setSelectedDate(tomorrowDate);
+    setActiveMatch(null);
+    setSelectedLeague('TODAS');
+    await handleFetchCalendar(tomorrowDate);
   };
 
   const handleAuditAll = async () => {
@@ -486,6 +505,8 @@ function App() {
           searchQuery={searchQuery}
           onSearchChange={setSearchQuery}
           selectedDate={selectedDate}
+          todayDate={todayDate}
+          tomorrowDate={tomorrowDate}
           availableDates={availableDates}
           onDateChange={(d) => {
             setSelectedDate(d);
@@ -587,10 +608,17 @@ function App() {
               {activeTab === 'inicio' && (
                 <InicioDashboardView
                   selectedDate={selectedDate}
+                  todayDate={todayDate}
+                  tomorrowDate={tomorrowDate}
                   matches={allMatches}
                   summary={summary}
                   analytics={analytics}
-                  onFetchCalendar={handleFetchCalendar}
+                  onDateChange={(d) => {
+                    setSelectedDate(d);
+                    setActiveMatch(null);
+                  }}
+                  onJumpTomorrowAndFetch={handleJumpTomorrowAndFetch}
+                  onFetchCalendar={() => handleFetchCalendar()}
                   onJumpToHistorial={(d) => {
                     setSelectedDate(d);
                     setActiveTab('historial');
@@ -606,8 +634,26 @@ function App() {
                 <div className="space-y-4">
                   <div className="rounded-xl bg-[#16202A] border border-[#243240] p-3.5 flex flex-wrap items-center justify-between gap-3">
                     <div className="flex flex-wrap items-center gap-2">
+                      <div className="inline-flex rounded-lg bg-[#0F171E] border border-[#243240] p-0.5 text-[11px] font-semibold">
+                        <button
+                          onClick={() => setSelectedDate(todayDate)}
+                          className={`px-2.5 py-1 rounded-md cursor-pointer ${
+                            selectedDate === todayDate ? 'bg-[#27A995] text-white' : 'text-slate-400 hover:text-white'
+                          }`}
+                        >
+                          Hoy
+                        </button>
+                        <button
+                          onClick={() => setSelectedDate(tomorrowDate)}
+                          className={`px-2.5 py-1 rounded-md cursor-pointer ${
+                            selectedDate === tomorrowDate ? 'bg-[#27A995] text-white' : 'text-slate-400 hover:text-white'
+                          }`}
+                        >
+                          Mañana
+                        </button>
+                      </div>
                       <button
-                        onClick={handleFetchCalendar}
+                        onClick={() => handleFetchCalendar()}
                         disabled={loading}
                         className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#0F171E] hover:bg-[#1B2733] border border-[#243240] text-xs font-semibold text-slate-100 cursor-pointer disabled:opacity-50"
                       >
@@ -666,11 +712,15 @@ function App() {
                     title="Tabla Maestra del Día"
                     matches={filteredMatches}
                     emptyMessage={dayData?.empty_message || 'Sin partidos cargados hoy'}
+                    selectedDate={selectedDate}
+                    todayDate={todayDate}
+                    tomorrowDate={tomorrowDate}
+                    onJumpTomorrow={handleJumpTomorrowAndFetch}
                     onSelectMatch={handleSelectMatch}
                     onReaudit={handleReaudit}
                     onPickChange={handlePickFromTable}
                     onOpenResolve={(m) => setResolveTarget(m)}
-                    onFetchCalendar={handleFetchCalendar}
+                    onFetchCalendar={() => handleFetchCalendar()}
                     busyId={busyId}
                   />
                 </div>

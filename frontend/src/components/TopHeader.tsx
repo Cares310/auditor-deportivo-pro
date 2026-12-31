@@ -6,6 +6,8 @@ interface TopHeaderProps {
   searchQuery: string;
   onSearchChange: (q: string) => void;
   selectedDate: string;
+  todayDate: string;
+  tomorrowDate: string;
   availableDates: string[];
   onDateChange: (d: string) => void;
   selectedLeague: string;
@@ -23,6 +25,8 @@ export const TopHeader: React.FC<TopHeaderProps> = ({
   searchQuery,
   onSearchChange,
   selectedDate,
+  todayDate,
+  tomorrowDate,
   availableDates,
   onDateChange,
   selectedLeague,
@@ -85,10 +89,28 @@ export const TopHeader: React.FC<TopHeaderProps> = ({
           />
         </div>
 
-        {/* Date & League filters */}
+        {/* Date quick switcher (Hoy / Mañana) & League filters */}
         <div className="hidden md:flex items-center gap-2">
-          <div className="flex items-center gap-2 px-3 py-1.5 rounded-lg bg-[#0F171E] border border-[#243240]">
-            <span className="text-[10px] uppercase tracking-wider text-slate-500 font-semibold">Fecha</span>
+          <div className="inline-flex rounded-lg bg-[#0F171E] border border-[#243240] p-0.5 text-[11px] font-semibold">
+            <button
+              onClick={() => onDateChange(todayDate)}
+              className={`px-2.5 py-1 rounded-md transition-colors cursor-pointer ${
+                selectedDate === todayDate ? 'bg-[#27A995] text-white' : 'text-slate-400 hover:text-slate-200'
+              }`}
+            >
+              Hoy
+            </button>
+            <button
+              onClick={() => onDateChange(tomorrowDate)}
+              className={`px-2.5 py-1 rounded-md transition-colors cursor-pointer ${
+                selectedDate === tomorrowDate ? 'bg-[#27A995] text-white' : 'text-slate-400 hover:text-slate-200'
+              }`}
+            >
+              Mañana
+            </button>
+          </div>
+
+          <div className="flex items-center gap-2 px-2.5 py-1.5 rounded-lg bg-[#0F171E] border border-[#243240]">
             <input
               type="date"
               value={selectedDate}

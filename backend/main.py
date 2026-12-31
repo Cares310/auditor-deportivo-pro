@@ -58,7 +58,6 @@ FRONTEND_DIST = get_frontend_dist()
 @asynccontextmanager
 async def lifespan(_: FastAPI):
     init_db()
-    seed_initial_data()
     yield
     await browser_worker.close()
 
@@ -385,6 +384,12 @@ async def updater_check() -> Dict[str, Any]:
 async def updater_apply(payload: Dict[str, Any]) -> Dict[str, Any]:
     url = str(payload.get("download_url") or "").strip()
     return await apply_update(url)
+
+
+@app.post("/api/actions/seed-demo")
+def seed_demo_endpoint() -> Dict[str, Any]:
+    seed_initial_data()
+    return {"ok": True, "message": "Datos de ejemplo cargados (si la base estaba vacía)."}
 
 
 # Serve built frontend in desktop/production mode

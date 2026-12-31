@@ -31,8 +31,11 @@ export const PoissonHeatmap: React.FC<PoissonHeatmapProps> = ({
     <div className="rounded-xl border border-[#243240] bg-[#0F171E] p-4">
       <div className="flex flex-wrap items-center justify-between gap-2 mb-3">
         <div>
-          <h4 className="text-xs font-bold uppercase tracking-wider text-slate-200">
-            Matriz de Probabilidad de Resultado (Poisson 6×6)
+          <h4 className="text-xs font-bold uppercase tracking-wider text-slate-200 flex items-center gap-2">
+            Matriz de Probabilidad (Poisson 6×6)
+            <span className="px-1.5 py-0.5 rounded bg-[#27A995]/15 border border-[#2DD4BF]/35 text-[9px] font-semibold text-[#5EEAD4]">
+              Dixon-Coles ρ={active.dixon_coles_rho ?? -0.06}
+            </span>
           </h4>
           <p className="text-[11px] text-slate-400 tabular-nums mt-0.5">
             λ {homeName}: <span className="text-[#2DD4BF] font-semibold">{active.lambda_local.toFixed(2)}</span> · λ {awayName}: <span className="text-emerald-300 font-semibold">{active.lambda_visita.toFixed(2)}</span>

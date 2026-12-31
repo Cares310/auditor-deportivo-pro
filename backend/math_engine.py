@@ -50,43 +50,98 @@ def poisson_pmf(lam: float, k: int) -> float:
     return math.exp(-lam) * (lam ** k) / math.factorial(k)
 
 
-def calcular_poisson(
-    lam_local: float, lam_visita: float, max_goles: int = 8
+DIXON_COLES_RHO = -0.06
+
+
+def _dixon_coles_tau(i: int, j: int, lam_l: float, lam_v: float, rho: float) -> float:
+    """Factor de correlación Dixon-Coles para marcadores bajos (0-0, 1-0, 0-1, 1-1)."""
+    if i == 0 and j == 0:
+        return max(0.0, 1.0 - lam_l * lam_v * rho)
+    if i == 0 and j == 1:
+        return max(0.0, 1.0 + lam_l * rho)
+    if i == 1 and j == 0:
+        return max(0.0, 1.0 + lam_v * rho)
+    if i == 1 and j == 1:
+        return max(0.0, 1.0 - rho)
+    return 1.0
+
+
+def calc_kelly_stake(
+    prob: Optional[float],
+    cuota: Optional[float],
+    bankroll: float = 100.0,
+    kelly_fraction: float = 0.25,
+    max_stake_pct: float = 3.0,
 ) -> Dict[str, Any]:
-    """Calcula probabilidades exactas bivariadas, matriz 6x6 (0..4, 5+) y top marcadores."""
+    """Calcula stake sugerido con Kelly Fraccional (ej. 1/4 Kelly con tope de % banca)."""
+    if prob is None or cuota is None or cuota <= 1.0 or bankroll <= 0:
+        return {"pct_banca": 0.0, "monto": 0.0, "edge": 0.0, "recomendado": False}
+    b = float(cuota) - 1.0
+    p = max(0.0, min(1.0, float(prob)))
+    q = 1.0 - p
+    full_kelly = (b * p - q) / b
+    if full_kelly <= 0:
+        return {"pct_banca": 0.0, "monto": 0.0, "edge": round(b * p - q, 4), "recomendado": False}
+    frac = full_kelly * float(kelly_fraction) * 100.0
+    capped_pct = min(frac, float(max_stake_pct))
+    monto = round(float(bankroll) * (capped_pct / 100.0), 2)
+    return {
+        "pct_banca": round(capped_pct, 2),
+        "monto": monto,
+        "edge": round(b * p - q, 4),
+        "recomendado": True,
+    }
+
+
+def calcular_poisson(
+    lam_local: float,
+    lam_visita: float,
+    max_goles: int = 8,
+    rho: float = DIXON_COLES_RHO,
+) -> Dict[str, Any]:
+    """Calcula probabilidades exactas bivariadas con ajuste Dixon-Coles, matriz 6x6 (0..4, 5+) y top marcadores."""
     p_l = [poisson_pmf(lam_local, i) for i in range(max_goles + 1)]
     p_v = [poisson_pmf(lam_visita, j) for j in range(max_goles + 1)]
+
+    # Calcular matriz ajustada por Dixon-Coles y renormalizar
+    raw_grid: List[Tuple[int, int, float]] = []
+    total_mass = 0.0
+    for i in range(max_goles + 1):
+        for j in range(max_goles + 1):
+            prob = p_l[i] * p_v[j] * _dixon_coles_tau(i, j, lam_local, lam_visita, rho)
+            raw_grid.append((i, j, prob))
+            total_mass += prob
+    norm = total_mass if total_mass > 0 else 1.0
 
     p1 = px = p2 = btts_si = p_00 = p_10 = p_01 = 0.0
     p_total = [0.0] * (2 * max_goles + 1)
     matrix_6x6 = [[0.0 for _ in range(6)] for _ in range(6)]
     score_probs: List[Tuple[str, float]] = []
 
-    for i in range(max_goles + 1):
-        for j in range(max_goles + 1):
-            prob = p_l[i] * p_v[j]
-            p_total[i + j] += prob
-            score_probs.append((f"{i}-{j}", prob))
+    for i, j, raw_prob in raw_grid:
+        prob = raw_prob / norm
+        p_total[i + j] += prob
+        score_probs.append((f"{i}-{j}", prob))
 
-            ri = i if i < 5 else 5
-            rj = j if j < 5 else 5
-            matrix_6x6[ri][rj] += prob
+        ri = i if i < 5 else 5
+        rj = j if j < 5 else 5
+        matrix_6x6[ri][rj] += prob
 
-            if i > j:
-                p1 += prob
-            elif i == j:
-                px += prob
-            else:
-                p2 += prob
+        if i > j:
+            p1 += prob
+        elif i == j:
+            px += prob
+        else:
+            p2 += prob
 
-            if i >= 1 and j >= 1:
-                btts_si += prob
-            if i == 0 and j == 0:
-                p_00 = prob
-            elif i == 1 and j == 0:
-                p_10 = prob
-            elif i == 0 and j == 1:
-                p_01 = prob
+        if i >= 1 and j >= 1:
+            btts_si += prob
+        if i == 0 and j == 0:
+            p_00 = prob
+        elif i == 1 and j == 0:
+            p_10 = prob
+        elif i == 0 and j == 1:
+            p_01 = prob
 
     over_15 = 1.0 - (p_00 + p_10 + p_01)
     over_25 = 1.0 - sum(p_total[:3])
@@ -101,6 +156,7 @@ def calcular_poisson(
     return {
         "lambda_local": round(lam_local, 3),
         "lambda_visita": round(lam_visita, 3),
+        "dixon_coles_rho": rho,
         "probs": {
             "1": round(p1, 4),
             "X": round(px, 4),
@@ -607,6 +663,13 @@ def auditar_partido(m: MatchInput) -> Dict[str, Any]:
             "etiqueta_auditoria": calidad,
             "razon": razon,
             "bet_builder": bb_info,
+            "stake_kelly_sugerido": calc_kelly_stake(
+                mejor_pick["prob_ia"] if mejor_pick else None,
+                mejor_pick["cuota_real"] if mejor_pick else None,
+                bankroll=100.0,
+                kelly_fraction=0.25,
+                max_stake_pct=3.0,
+            ),
         },
         "bloque_7_escalera": {
             "titulo": "Bloque 7 — Criterio de Firma (Escalera / Prueba 7 días)",

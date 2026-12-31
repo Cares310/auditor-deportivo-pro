@@ -1,5 +1,5 @@
 import React from 'react';
-import { AlertTriangle, ChevronRight, ClipboardList, Link2, Lock, RefreshCw, RotateCw } from 'lucide-react';
+import { AlertTriangle, CalendarArrowUp, ChevronRight, ClipboardList, Link2, Lock, RefreshCw, RotateCw } from 'lucide-react';
 import { MatchSummaryItem } from '../types';
 import { MatchStateBadge, QualityBadge, SettlementBadge } from './Badges';
 
@@ -7,6 +7,10 @@ interface MasterTableProps {
   title?: string;
   matches: MatchSummaryItem[];
   emptyMessage: string | null;
+  selectedDate?: string;
+  todayDate?: string;
+  tomorrowDate?: string;
+  onJumpTomorrow?: () => void;
   onSelectMatch: (id: string) => void;
   onReaudit: (id: string) => void;
   onPickChange: (match: MatchSummaryItem, label: string) => void;
@@ -15,10 +19,25 @@ interface MasterTableProps {
   busyId: string | null;
 }
 
+const fmtShortSpanish = (iso: string) => {
+  try {
+    return new Date(`${iso}T12:00:00`).toLocaleDateString('es-ES', {
+      day: 'numeric',
+      month: 'long',
+    });
+  } catch {
+    return iso;
+  }
+};
+
 export const MasterTable: React.FC<MasterTableProps> = ({
   title = 'Auditorías Recientes / Jornada',
   matches,
   emptyMessage,
+  selectedDate,
+  todayDate,
+  tomorrowDate,
+  onJumpTomorrow,
   onSelectMatch,
   onReaudit,
   onPickChange,
@@ -26,16 +45,31 @@ export const MasterTable: React.FC<MasterTableProps> = ({
   onFetchCalendar,
   busyId,
 }) => {
+  const isToday = !!selectedDate && !!todayDate && selectedDate === todayDate;
+  const isFuture = !!selectedDate && !!todayDate && selectedDate > todayDate;
   return (
     <div className="rounded-xl border border-[#243240] bg-[#16202A] overflow-hidden">
       {/* Header strip matching executive mockup */}
       <div className="px-4 py-3 border-b border-[#243240] flex flex-wrap items-center justify-between gap-2">
-        <div className="flex items-center gap-2">
+        <div className="flex flex-wrap items-center gap-2">
           <ClipboardList className="w-4 h-4 text-[#2DD4BF]" />
           <h3 className="text-sm font-bold text-white">{title}</h3>
           <span className="px-2 py-0.5 rounded-full bg-[#0F171E] border border-[#243240] text-[10px] font-semibold text-slate-400 tabular-nums">
             {matches.length}
           </span>
+          {selectedDate && (
+            <span
+              className={`px-2 py-0.5 rounded-full border text-[10px] font-semibold ${
+                isFuture
+                  ? 'bg-amber-500/15 border-amber-400/40 text-amber-200'
+                  : 'bg-[#27A995]/15 border-[#2DD4BF]/35 text-[#5EEAD4]'
+              }`}
+            >
+              {isFuture
+                ? `Viendo jornada: ${selectedDate} (Adelantada)`
+                : `Jornada: ${selectedDate}`}
+            </span>
+          )}
         </div>
 
         {onFetchCalendar && (
@@ -50,13 +84,33 @@ export const MasterTable: React.FC<MasterTableProps> = ({
       </div>
 
       {!matches.length ? (
-        <div className="p-10 text-center">
-          <p className="text-sm font-medium text-slate-300">
-            {emptyMessage || 'Sin eventos para las ligas seleccionadas'}
-          </p>
-          <p className="mt-1 text-xs text-slate-500">
-            Usa &ldquo;Actualizar Agenda&rdquo; o &ldquo;+ Nueva Auditoría&rdquo; para cargar partidos en esta vista.
-          </p>
+        <div className="p-10 text-center space-y-3">
+          {isToday && tomorrowDate && onJumpTomorrow ? (
+            <>
+              <p className="text-sm font-semibold text-slate-200">
+                No hay partidos de tus ligas para hoy ({fmtShortSpanish(selectedDate!)}).
+              </p>
+              <p className="text-xs text-slate-400">
+                Puedes adelantar la auditoría consultando la cartelera y cuotas disponibles de mañana.
+              </p>
+              <button
+                onClick={onJumpTomorrow}
+                className="inline-flex items-center gap-2 px-4 py-2 rounded-lg bg-[#27A995] hover:bg-[#2DD4BF] hover:text-slate-950 text-xs font-bold text-white transition-colors cursor-pointer shadow-sm"
+              >
+                <CalendarArrowUp className="w-4 h-4" />
+                Ver cartelera de mañana ({fmtShortSpanish(tomorrowDate)})
+              </button>
+            </>
+          ) : (
+            <>
+              <p className="text-sm font-medium text-slate-300">
+                {emptyMessage || 'Sin eventos para las ligas seleccionadas'}
+              </p>
+              <p className="text-xs text-slate-500">
+                Pulsa &ldquo;Calendario / Agenda&rdquo; para descargar los partidos reales o &ldquo;+ Nueva Auditoría&rdquo;.
+              </p>
+            </>
+          )}
         </div>
       ) : (
         <div className="overflow-x-auto">

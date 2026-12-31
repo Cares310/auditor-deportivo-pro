@@ -59,6 +59,7 @@ export interface ComparativaRow {
 export interface PoissonLayer {
   lambda_local: number;
   lambda_visita: number;
+  dixon_coles_rho?: number;
   probs: Record<string, number>;
   matrix_6x6: number[][];
   matrix_labels: string[];
@@ -68,6 +69,8 @@ export interface PoissonLayer {
 export interface PassDiff {
   is_baseline: boolean;
   critical_change: boolean;
+  steam_move?: boolean;
+  max_imp_move_pct?: number;
   summary: string;
   odds_deltas: Record<string, { anterior: number; actual: number; delta: number }>;
   novig_deltas: Record<string, number>;
@@ -189,6 +192,12 @@ export interface MatchReport {
         recorte_pct: number;
         veto: boolean;
         detalle: string;
+      };
+      stake_kelly_sugerido?: {
+        pct_banca: number;
+        monto: number;
+        edge: number;
+        recomendado: boolean;
       };
     };
     bloque_7_escalera: {
@@ -319,9 +328,13 @@ export interface HistoryBalanceResponse {
     rojo: number;
     nulo: number;
     pendiente_cierre: number;
+    avg_clv_pct?: number;
+    stop_loss_u?: number;
+    stop_loss_triggered?: boolean;
   };
   escalera: { total: number; verde: number; rojo: number; hit_rate_pct: number; net_units: number; yield_pct: number };
   superlibre: { total: number; verde: number; rojo: number; hit_rate_pct: number; net_units: number; yield_pct: number };
+  calibracion_mercados?: { mercado: string; total: number; verde: number; rojo: number; net_units: number; hit_rate_pct: number }[];
   matches: MatchSummaryItem[];
   tsv_text: string;
 }
@@ -346,6 +359,11 @@ export interface AppSettings {
   jitter_max_s: number;
   recycle_every_matches: number;
   update_repo_url?: string;
+  bankroll_total?: number;
+  kelly_fraction?: number;
+  max_stake_pct?: number;
+  daily_stop_loss_u?: number;
+  gemini_api_key?: string;
 }
 
 export interface LeagueCatalogItem {

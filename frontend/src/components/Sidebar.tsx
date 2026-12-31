@@ -46,7 +46,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
             Auditor Deportivo
           </div>
           <div className="text-[10px] text-slate-400 truncate mt-0.5">
-            SofaScore IA + TriunfoBet v1.2
+            SofaScore IA + TriunfoBet v1.3
           </div>
         </div>
       </div>

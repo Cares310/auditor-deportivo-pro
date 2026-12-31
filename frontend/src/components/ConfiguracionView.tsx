@@ -132,6 +132,63 @@ export const ConfiguracionView: React.FC<ConfiguracionViewProps> = ({
         </label>
       </section>
 
+      {/* Gestión de Banca, Kelly y OCR Local */}
+      <section className="rounded-xl bg-[#16202A] border border-[#243240] p-5 space-y-4">
+        <h3 className="text-sm font-bold text-white">Gestión de Banca (Kelly), Stop-Loss y OCR Local</h3>
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 text-xs">
+          <label className="block">
+            <span className="text-slate-400">Banca Total ($)</span>
+            <input
+              type="number"
+              step="1"
+              value={form.bankroll_total ?? 100}
+              onChange={(e) => setForm({ ...form, bankroll_total: Number(e.target.value) })}
+              className="mt-1 w-full px-3 py-2 rounded-lg bg-[#0F171E] border border-[#243240] text-white tabular-nums focus:outline-none focus:border-[#2DD4BF]"
+            />
+          </label>
+          <label className="block">
+            <span className="text-slate-400">Fracción Kelly (0.25 = 1/4)</span>
+            <input
+              type="number"
+              step="0.05"
+              value={form.kelly_fraction ?? 0.25}
+              onChange={(e) => setForm({ ...form, kelly_fraction: Number(e.target.value) })}
+              className="mt-1 w-full px-3 py-2 rounded-lg bg-[#0F171E] border border-[#243240] text-white tabular-nums focus:outline-none focus:border-[#2DD4BF]"
+            />
+          </label>
+          <label className="block">
+            <span className="text-slate-400">Tope Stake (% banca)</span>
+            <input
+              type="number"
+              step="0.5"
+              value={form.max_stake_pct ?? 3.0}
+              onChange={(e) => setForm({ ...form, max_stake_pct: Number(e.target.value) })}
+              className="mt-1 w-full px-3 py-2 rounded-lg bg-[#0F171E] border border-[#243240] text-white tabular-nums focus:outline-none focus:border-[#2DD4BF]"
+            />
+          </label>
+          <label className="block">
+            <span className="text-slate-400">Stop-Loss Diario (u)</span>
+            <input
+              type="number"
+              step="0.5"
+              value={form.daily_stop_loss_u ?? -3.0}
+              onChange={(e) => setForm({ ...form, daily_stop_loss_u: Number(e.target.value) })}
+              className="mt-1 w-full px-3 py-2 rounded-lg bg-[#0F171E] border border-[#243240] text-white tabular-nums focus:outline-none focus:border-[#2DD4BF]"
+            />
+          </label>
+        </div>
+        <label className="block text-xs">
+          <span className="text-slate-400">GEMINI_API_KEY local (opcional — para lectura automática de 3 capturas OCR/VLM en el .exe):</span>
+          <input
+            type="password"
+            value={form.gemini_api_key || ''}
+            onChange={(e) => setForm({ ...form, gemini_api_key: e.target.value })}
+            placeholder="AIza... (se guarda solo en tu SQLite local)"
+            className="mt-1 w-full px-3 py-2 rounded-lg bg-[#0F171E] border border-[#243240] text-white font-mono text-[11px] focus:outline-none focus:border-[#2DD4BF]"
+          />
+        </label>
+      </section>
+
       {/* 2. Parámetros Analíticos y Anti-Bot */}
       <section className="rounded-xl bg-[#16202A] border border-[#243240] p-5 space-y-4">
         <h3 className="text-sm font-bold text-white">Parámetros del Motor Analítico y Anti-Bot</h3>

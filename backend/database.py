@@ -127,6 +127,11 @@ DEFAULT_SETTINGS: Dict[str, Any] = {
     "jitter_max_s": 6.0,
     "recycle_every_matches": 15,
     "update_repo_url": "https://github.com/Cares310/auditor-deportivo-pro",
+    "bankroll_total": 100.0,
+    "kelly_fraction": 0.25,
+    "max_stake_pct": 3.0,
+    "daily_stop_loss_u": -3.0,
+    "gemini_api_key": "",
 }
 
 
@@ -191,15 +196,21 @@ def compute_pass_diff(
     curr_odds = curr_input.triunfobet.odds_1x2 or {}
     odds_deltas: Dict[str, Dict[str, float]] = {}
     max_odds_move = 0.0
+    max_imp_move = 0.0
     for k in ("1", "X", "2"):
         if k in prev_odds and k in curr_odds:
-            delta = round(float(curr_odds[k]) - float(prev_odds[k]), 3)
+            pa = float(prev_odds[k])
+            ca = float(curr_odds[k])
+            delta = round(ca - pa, 3)
             odds_deltas[k] = {
-                "anterior": float(prev_odds[k]),
-                "actual": float(curr_odds[k]),
+                "anterior": pa,
+                "actual": ca,
                 "delta": delta,
             }
             max_odds_move = max(max_odds_move, abs(delta))
+            if pa > 1.0 and ca > 1.0:
+                max_imp_move = max(max_imp_move, abs((1.0 / ca) - (1.0 / pa)))
+    steam_move = max_imp_move >= 0.04
 
     prev_nv = json.loads(prev_pass["novig_1x2_json"] or "{}")
     curr_nv = curr_report.get("novig_1x2") or {}
@@ -235,9 +246,9 @@ def compute_pass_diff(
     for dropped in sorted(prev_key - curr_key):
         lineup_changes.append(f"Rotación/Ausencia de jugador clave: {dropped}")
 
-    # Regla PDF 2 §5.1 y §5.2: POSIBLES no dispara alerta; CONFIRMADAS con cambios o movimiento >= threshold sí.
+    # Regla PDF 2 §5.1 y §5.2: POSIBLES no dispara alerta; CONFIRMADAS con cambios o movimiento >= threshold / Steam Move sí.
     confirmed_now = curr_state == "CONFIRMADAS"
-    critical_odds = max_odds_move >= float(drift_threshold)
+    critical_odds = max_odds_move >= float(drift_threshold) or steam_move
     critical_lineup = confirmed_now and (bool(new_bajas) or bool(prev_key - curr_key))
     critical_change = (confirmed_now and critical_odds) or critical_lineup or (
         prev_pass["calidad"] != curr_report["calidad"]
@@ -246,6 +257,8 @@ def compute_pass_diff(
     verdict_change = None
     if prev_pass["calidad"] != curr_report["calidad"]:
         verdict_change = f"Semáforo: {prev_pass['calidad']} → {curr_report['calidad']}"
+    elif steam_move:
+        verdict_change = f"STEAM MOVE detectado: cambio implícito {max_imp_move*100:.1f}% (≥4%)"
     elif critical_odds:
         verdict_change = f"Desplazamiento de cuota ≥ ±{float(drift_threshold):.2f} (máx {max_odds_move:.2f})"
     else:
@@ -254,7 +267,9 @@ def compute_pass_diff(
     reasons = []
     if critical_lineup:
         reasons.append("variaciones en titulares clave confirmados")
-    if critical_odds:
+    if steam_move:
+        reasons.append(f"STEAM MOVE ({max_imp_move*100:.1f}% prob. implícita)")
+    elif critical_odds:
         reasons.append(f"movimiento de cuotas de hasta {max_odds_move:.2f}")
     if prev_pass["calidad"] != curr_report["calidad"]:
         reasons.append(f"cambio de semáforo a {curr_report['calidad']}")
@@ -266,6 +281,8 @@ def compute_pass_diff(
     return {
         "is_baseline": False,
         "critical_change": critical_change,
+        "steam_move": steam_move,
+        "max_imp_move_pct": round(max_imp_move * 100, 2),
         "summary": summary,
         "odds_deltas": odds_deltas,
         "novig_deltas": novig_deltas,
@@ -315,10 +332,18 @@ def save_audit_pass(
         pass_number = (prev_pass["pass_number"] + 1) if prev_pass else 1
 
         if not pass_label:
-            if m.alineaciones.estado == "CONFIRMADAS":
-                pass_label = f"Audición {pass_number} · {now_hhmm} [Alineaciones]"
+            short_months = ["ene", "feb", "mar", "abr", "may", "jun", "jul", "ago", "sep", "oct", "nov", "dic"]
+            try:
+                ndt = dt.datetime.fromisoformat(now_iso.replace("Z", "+00:00"))
+                date_tag = f"{ndt.day} {short_months[ndt.month - 1]}, {now_hhmm}"
+            except ValueError:
+                date_tag = now_hhmm
+            if now_iso[:10] < match_date:
+                pass_label = f"Audición {pass_number} · {date_tag} (Previa adelantada)"
+            elif m.alineaciones.estado == "CONFIRMADAS":
+                pass_label = f"Audición {pass_number} · {date_tag} (Alineaciones confirmadas)"
             else:
-                pass_label = f"Audición {pass_number} · {now_hhmm}"
+                pass_label = f"Audición {pass_number} · {date_tag}"
 
         diff = compute_pass_diff(prev_pass, m, report)
         pass_id = str(uuid.uuid4())[:12]
@@ -969,8 +994,19 @@ def get_dashboard_analytics(days: int = 30) -> Dict[str, Any]:
     }
 
 
+def _detect_market_group(pick_label: str) -> str:
+    pl = (pick_label or "").lower()
+    if "córner" in pl or "corner" in pl or "tarjeta" in pl:
+        return "Córners / Tarjetas"
+    if "btts" in pl or "ambos" in pl:
+        return "BTTS"
+    if "más de" in pl or "menos de" in pl or "over" in pl or "under" in pl:
+        return "Goles O/U"
+    return "1X2 / Doble Op."
+
+
 def get_history_balance(match_date: str) -> Dict[str, Any]:
-    """Devuelve balance de cierre en modo solo lectura + TSV listo para pegar en Excel/Sheets."""
+    """Devuelve balance de cierre en modo solo lectura + CLV + Stop-Loss + Calibración + TSV."""
     matches = list_matches_by_date(match_date)
     picks = [m for m in matches if m.get("pick_usuario")]
     verde = sum(1 for m in picks if m["estado_liquidacion"] == "VERDE")
@@ -986,6 +1022,39 @@ def get_history_balance(match_date: str) -> Dict[str, Any]:
     )
     net = round(returned - staked, 2)
     roi = round((net / staked) * 100, 1) if staked > 0 else 0.0
+
+    # Stop-Loss diario configurable
+    cfg = get_settings()
+    stop_loss_u = float(cfg.get("daily_stop_loss_u", -3.0))
+    stop_loss_triggered = net <= stop_loss_u and staked > 0
+
+    # CLV promedio (Closing Line Value)
+    clv_vals = []
+    for m in picks:
+        pick_c = m.get("pick_cuota")
+        close_c = m.get("cuota_actual")
+        if pick_c and close_c and float(close_c) > 1.0:
+            clv_vals.append(((float(pick_c) / float(close_c)) - 1.0) * 100.0)
+    avg_clv_pct = round(sum(clv_vals) / len(clv_vals), 2) if clv_vals else 0.0
+
+    # Calibración por mercado
+    calib_map: Dict[str, Dict[str, Any]] = {}
+    for grp in ("1X2 / Doble Op.", "BTTS", "Goles O/U", "Córners / Tarjetas"):
+        calib_map[grp] = {"mercado": grp, "total": 0, "verde": 0, "rojo": 0, "net_units": 0.0, "hit_rate_pct": 0.0}
+    for m in picks:
+        grp = _detect_market_group(m.get("pick_usuario") or "")
+        row = calib_map[grp]
+        row["total"] += 1
+        if m["estado_liquidacion"] == "VERDE":
+            row["verde"] += 1
+            c = float(m.get("pick_cuota") or m.get("cuota_actual") or 1.0)
+            row["net_units"] = round(row["net_units"] + (c - 1.0), 2)
+        elif m["estado_liquidacion"] == "ROJO":
+            row["rojo"] += 1
+            row["net_units"] = round(row["net_units"] - 1.0, 2)
+    for row in calib_map.values():
+        settled = row["verde"] + row["rojo"]
+        row["hit_rate_pct"] = round((row["verde"] / settled) * 100, 1) if settled > 0 else 0.0
 
     def _split(bloque_key: str) -> Dict[str, Any]:
         sub = [m for m in picks if bloque_key in (m.get("pick_bloque") or "")]
@@ -1034,9 +1103,13 @@ def get_history_balance(match_date: str) -> Dict[str, Any]:
             "rojo": rojo,
             "nulo": nulo,
             "pendiente_cierre": pend,
+            "avg_clv_pct": avg_clv_pct,
+            "stop_loss_u": stop_loss_u,
+            "stop_loss_triggered": stop_loss_triggered,
         },
         "escalera": _split("Bloque 7"),
         "superlibre": _split("Bloque 8"),
+        "calibracion_mercados": list(calib_map.values()),
         "matches": matches,
         "tsv_text": "\n".join(tsv_lines),
     }

@@ -367,16 +367,120 @@ async def fetch_agenda_live(
     }
 
 
+async def enrich_match_from_espn_summary(
+    client: httpx.AsyncClient, espn_slug: str, event_id: str, raw: MatchInput
+) -> bool:
+    """Enriquece el partido con alineaciones reales, árbitro, córners y tarjetas desde ESPN /summary."""
+    url = f"https://site.api.espn.com/apis/site/v2/sports/soccer/{espn_slug}/summary?event={event_id}"
+    try:
+        resp = await client.get(url)
+        if resp.status_code != 200:
+            return False
+        data = resp.json()
+    except Exception:
+        return False
+
+    changed = False
+
+    # 1. Árbitro
+    officials = ((data.get("gameInfo") or {}).get("officials") or [])
+    if officials:
+        ref_name = str((officials[0] or {}).get("displayName") or "").strip()
+        if ref_name and ref_name != raw.contexto.arbitro.nombre:
+            raw.contexto.arbitro.nombre = ref_name
+            changed = True
+
+    # 2. Alineaciones (titulares reales)
+    rosters = data.get("rosters") or []
+    starters_local: List[str] = []
+    starters_visita: List[str] = []
+    for r in rosters:
+        is_home = str(r.get("homeAway") or "").lower() == "home"
+        names = [
+            str(((p.get("athlete") or {}).get("displayName") or "")).strip()
+            for p in (r.get("roster") or [])
+            if p.get("starter")
+        ]
+        names = [n for n in names if n]
+        if is_home:
+            starters_local = names
+        else:
+            starters_visita = names
+
+    total_starters = len(starters_local) + len(starters_visita)
+    if total_starters >= 18:
+        if raw.alineaciones.estado != "CONFIRMADAS" or raw.alineaciones.titulares_local != starters_local:
+            raw.alineaciones.estado = "CONFIRMADAS"
+            raw.alineaciones.titulares_local = starters_local
+            raw.alineaciones.titulares_visita = starters_visita
+            changed = True
+    elif total_starters > 0 and raw.alineaciones.estado == "NO_DISPONIBLE":
+        raw.alineaciones.estado = "POSIBLES"
+        raw.alineaciones.titulares_local = starters_local
+        raw.alineaciones.titulares_visita = starters_visita
+        changed = True
+
+    # 3. Córners y Tarjetas finales desde boxscore
+    teams_box = ((data.get("boxscore") or {}).get("teams") or [])
+    total_corners = 0
+    total_yellow = 0
+    total_red = 0
+    saw_corners = False
+    saw_cards = False
+    for tb in teams_box:
+        for st in (tb.get("statistics") or []):
+            name = str(st.get("name") or "").lower()
+            try:
+                val = int(float(st.get("displayValue") or 0))
+            except ValueError:
+                continue
+            if "corner" in name or "woncorners" in name:
+                total_corners += val
+                saw_corners = True
+            elif "yellowcard" in name:
+                total_yellow += val
+                saw_cards = True
+            elif "redcard" in name:
+                total_red += val
+                saw_cards = True
+
+    if saw_corners and raw.corners_finales != total_corners:
+        raw.corners_finales = total_corners
+        changed = True
+    if saw_cards and raw.tarjetas_finales != (total_yellow + total_red):
+        raw.tarjetas_finales = total_yellow + total_red
+        changed = True
+
+    return changed
+
+
+async def refresh_single_espn_match(match_id: str) -> bool:
+    """Actualiza el detalle profundo (/summary) de un partido espn-* antes de re-auditar."""
+    if not match_id.startswith("espn-"):
+        return False
+    raw = get_match_raw_input(match_id)
+    if not raw or raw.league_tag not in LEAGUE_BY_TAG:
+        return False
+    ev_id = match_id.replace("espn-", "", 1)
+    slug = LEAGUE_BY_TAG[raw.league_tag]["espn_slug"]
+    headers = {"User-Agent": "Mozilla/5.0 AuditorDeportivoPro/1.3"}
+    async with httpx.AsyncClient(timeout=10.0, follow_redirects=True, headers=headers) as client:
+        changed = await enrich_match_from_espn_summary(client, slug, ev_id, raw)
+        if changed:
+            save_audit_pass(raw, match_id=match_id)
+        return changed
+
+
 async def refresh_live_scores_for_date(date_str: str) -> int:
-    """Actualiza estado y marcador final de partidos espn-* antes de liquidar."""
+    """Actualiza estado, marcador final, córners y tarjetas de partidos espn-* antes de liquidar."""
     matches = list_matches_by_date(date_str)
     tags_needed = sorted({m["league_tag"] for m in matches if m["id"].startswith("espn-") and m["league_tag"] in LEAGUE_BY_TAG})
     if not tags_needed:
         return 0
     yyyymmdd = date_str.replace("-", "")[:8]
     updated = 0
-    headers = {"User-Agent": "Mozilla/5.0 AuditorDeportivoPro/1.2"}
-    async with httpx.AsyncClient(timeout=10.0, follow_redirects=True, headers=headers) as client:
+    headers = {"User-Agent": "Mozilla/5.0 AuditorDeportivoPro/1.3"}
+    async with httpx.AsyncClient(timeout=12.0, follow_redirects=True, headers=headers) as client:
         for tag in tags_needed:
             lg = LEAGUE_BY_TAG[tag]
             try:
@@ -386,7 +490,8 @@ async def refresh_live_scores_for_date(date_str: str) -> int:
                 if resp.status_code != 200:
                     continue
                 for ev in resp.json().get("events") or []:
-                    mid = f"espn-{ev.get('id')}"
+                    ev_id = str(ev.get("id"))
+                    mid = f"espn-{ev_id}"
                     raw = get_match_raw_input(mid)
                     if not raw:
                         continue
@@ -400,10 +505,14 @@ async def refresh_live_scores_for_date(date_str: str) -> int:
                         if new_state in ("EN VIVO", "FINALIZADO") and home_c.get("score") is not None and away_c.get("score") is not None
                         else raw.marcador_final
                     )
-                    if new_state != raw.estado_partido or new_score != raw.marcador_final:
-                        raw.estado_partido = new_state  # type: ignore[assignment]
-                        raw.marcador_final = new_score
-                        save_audit_pass(raw, match_id=mid, pass_label="Actualización Marcador")
+                    changed = new_state != raw.estado_partido or new_score != raw.marcador_final
+                    raw.estado_partido = new_state  # type: ignore[assignment]
+                    raw.marcador_final = new_score
+                    # Enriquecer alineaciones, árbitro, córners y tarjetas
+                    if await enrich_match_from_espn_summary(client, lg["espn_slug"], ev_id, raw):
+                        changed = True
+                    if changed:
+                        save_audit_pass(raw, match_id=mid, pass_label="Actualización Marcador y Stats")
                         updated += 1
             except Exception:
                 continue

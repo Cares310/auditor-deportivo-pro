@@ -48,15 +48,24 @@ async def fetch_agenda(date_str: str, leagues: Optional[List[str]] = None, use_b
 
 
 async def run_serial_reaudit(match_id: str, reason_tag: str = "Re-auditoría") -> Optional[Dict[str, Any]]:
-    """Encola y re-audita un partido usando su último snapshot de entrada."""
+    """Encola y re-audita un partido, enriqueciendo primero desde ESPN /summary si aplica."""
+    if match_id.startswith("espn-"):
+        try:
+            from live_data import refresh_single_espn_match
+
+            await refresh_single_espn_match(match_id)
+        except Exception:
+            pass
     raw = get_match_raw_input(match_id)
     if not raw:
         return None
     if raw.estado_partido == "EN VIVO":
         return None
-    now_hhmm = dt.datetime.now().strftime("%H:%M")
+    short_months = ["ene", "feb", "mar", "abr", "may", "jun", "jul", "ago", "sep", "oct", "nov", "dic"]
+    now = dt.datetime.now()
+    date_tag = f"{now.day} {short_months[now.month - 1]}, {now.strftime('%H:%M')}"
     return save_audit_pass(
         raw,
         match_id=match_id,
-        pass_label=f"{reason_tag} · {now_hhmm}",
+        pass_label=f"{reason_tag} · {date_tag}",
     )

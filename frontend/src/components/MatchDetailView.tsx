@@ -260,8 +260,13 @@ export const MatchDetailView: React.FC<MatchDetailViewProps> = ({
               </div>
             </div>
           </div>
-          <div className="text-[11px] text-slate-400 flex items-center justify-between border-t border-[#243240] pt-2">
-            <span>Bankroll de prueba: <strong className="text-white">{b6.bankroll_prueba}</strong></span>
+          <div className="text-[11px] text-slate-400 flex flex-wrap items-center justify-between gap-2 border-t border-[#243240] pt-2">
+            <span>Bankroll prueba: <strong className="text-white">{b6.bankroll_prueba}</strong></span>
+            {b6.stake_kelly_sugerido?.recomendado && (
+              <span className="text-[#5EEAD4] font-semibold tabular-nums">
+                Kelly 1/4: {b6.stake_kelly_sugerido.pct_banca.toFixed(2)}%
+              </span>
+            )}
             {b6.bet_builder.activo && (
               <span className={b6.bet_builder.veto ? 'text-rose-400 font-bold' : 'text-emerald-400 font-semibold'}>
                 {b6.bet_builder.veto ? 'BB VETADO' : 'BB OK'}

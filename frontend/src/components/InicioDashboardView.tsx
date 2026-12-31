@@ -11,9 +11,13 @@ import { KpiCardsRow, QualityDonutCard } from './DashboardWidgets';
 
 interface InicioDashboardViewProps {
   selectedDate: string;
+  todayDate: string;
+  tomorrowDate: string;
   matches: MatchSummaryItem[];
   summary: DaySummaryResponse['summary'];
   analytics: DashboardAnalytics | null;
+  onDateChange: (d: string) => void;
+  onJumpTomorrowAndFetch: () => void;
   onFetchCalendar: () => void;
   onJumpToHistorial: (date: string) => void;
   onJumpToExcepciones: () => void;
@@ -23,9 +27,13 @@ interface InicioDashboardViewProps {
 
 export const InicioDashboardView: React.FC<InicioDashboardViewProps> = ({
   selectedDate,
+  todayDate,
+  tomorrowDate,
   matches,
   summary,
   analytics,
+  onDateChange,
+  onJumpTomorrowAndFetch,
   onFetchCalendar,
   onJumpToHistorial,
   onJumpToExcepciones,
@@ -69,16 +77,39 @@ export const InicioDashboardView: React.FC<InicioDashboardViewProps> = ({
           </div>
           {summary.total === 0 ? (
             <span className="px-2.5 py-0.5 rounded-full bg-[#0F171E] border border-[#243240] text-[11px] text-slate-400">
-              Sin partidos cargados para hoy
+              {selectedDate === todayDate ? 'Sin partidos cargados para hoy' : 'Sin partidos cargados'}
             </span>
           ) : (
             <span className="px-2.5 py-0.5 rounded-full bg-[#27A995]/15 border border-[#2DD4BF]/35 text-[11px] font-semibold text-[#5EEAD4]">
               {summary.en_cache} partidos en caché local
             </span>
           )}
+          {selectedDate > todayDate && (
+            <span className="px-2.5 py-0.5 rounded-full bg-amber-500/15 border border-amber-400/40 text-[11px] font-semibold text-amber-200">
+              Viendo jornada adelantada
+            </span>
+          )}
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
+          <div className="inline-flex rounded-lg bg-[#0F171E] border border-[#243240] p-0.5 text-[11px] font-semibold">
+            <button
+              onClick={() => onDateChange(todayDate)}
+              className={`px-2.5 py-1 rounded-md cursor-pointer ${
+                selectedDate === todayDate ? 'bg-[#27A995] text-white' : 'text-slate-400 hover:text-white'
+              }`}
+            >
+              Hoy
+            </button>
+            <button
+              onClick={() => onDateChange(tomorrowDate)}
+              className={`px-2.5 py-1 rounded-md cursor-pointer ${
+                selectedDate === tomorrowDate ? 'bg-[#27A995] text-white' : 'text-slate-400 hover:text-white'
+              }`}
+            >
+              Mañana
+            </button>
+          </div>
           <button
             onClick={onJumpToResumen}
             className="px-3 py-1.5 rounded-lg bg-[#0F171E] hover:bg-[#1B2733] border border-[#243240] text-xs font-semibold text-slate-200 cursor-pointer"
@@ -94,6 +125,26 @@ export const InicioDashboardView: React.FC<InicioDashboardViewProps> = ({
           </button>
         </div>
       </div>
+
+      {/* Estado Vacío Inteligente en Dashboard si Hoy = 0 partidos */}
+      {summary.total === 0 && selectedDate === todayDate && (
+        <div className="rounded-xl bg-[#16202A] border border-[#2DD4BF]/35 p-5 flex flex-wrap items-center justify-between gap-4">
+          <div className="space-y-1">
+            <div className="text-sm font-bold text-white">
+              No hay partidos de tus ligas para hoy ({formattedDate}).
+            </div>
+            <p className="text-xs text-slate-400">
+              Pulsa el botón para cargar y adelantar la auditoría de mañana; todo quedará guardado bajo la fecha de jornada de mañana.
+            </p>
+          </div>
+          <button
+            onClick={onJumpTomorrowAndFetch}
+            className="inline-flex items-center gap-2 px-4 py-2 rounded-lg bg-[#27A995] hover:bg-[#2DD4BF] hover:text-slate-950 text-xs font-bold text-white transition-colors cursor-pointer shrink-0"
+          >
+            Ver cartelera de mañana ({tomorrowDate}) <ArrowRight className="w-4 h-4" />
+          </button>
+        </div>
+      )}
 
       {/* Banners de Alertas de Arrastre (Condicional) */}
       {analytics && (analytics.carry_over.prev_pending_settle > 0 || analytics.carry_over.exceptions_count > 0) && (
