@@ -54,6 +54,23 @@ CATEGORY_BY_LEAGUE_TAG: Dict[str, int] = {
 }
 
 
+def american_to_decimal(val: Any) -> Optional[float]:
+    """Convierte cuota americana ('-175', '+320') o decimal ('1.57') a decimal."""
+    if val is None:
+        return None
+    s = str(val).strip().replace(",", ".")
+    if re.fullmatch(r"[+-]\d{3,4}", s):
+        num = float(s)
+        if num == 0:
+            return None
+        dec = (1.0 + num / 100.0) if num > 0 else (1.0 + 100.0 / abs(num))
+        return round(dec, 2) if 1.01 <= dec <= 60.0 else None
+    if re.fullmatch(r"[1-9]\d?\.\d{2}", s):
+        dec = float(s)
+        return round(dec, 2) if 1.01 <= dec <= 60.0 else None
+    return None
+
+
 def _frac_to_dec(val: Any) -> Optional[float]:
     """Convierte cuota fraccional SofaScore ('5/4') o decimal a decimal."""
     if val is None:
@@ -753,10 +770,17 @@ async def extract_triunfobet_odds_cdp(
         const proto = Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, 'value');
         if (proto && proto.set) proto.set.call(el, value);
         else el.value = value;
-        el.dispatchEvent(new Event('input', {{ bubbles: true }}));
-        el.dispatchEvent(new Event('change', {{ bubbles: true }}));
-        el.dispatchEvent(new KeyboardEvent('keydown', {{ key: 'Enter', code: 'Enter', bubbles: true }}));
-        el.dispatchEvent(new KeyboardEvent('keyup', {{ key: 'Enter', code: 'Enter', bubbles: true }}));
+        el.dispatchEvent(new Event('input', {{ bubbles: true, composed: true }}));
+        el.dispatchEvent(new Event('change', {{ bubbles: true, composed: true }}));
+        el.dispatchEvent(new KeyboardEvent('keydown', {{ key: 'Enter', code: 'Enter', keyCode: 13, bubbles: true, composed: true }}));
+        el.dispatchEvent(new KeyboardEvent('keyup', {{ key: 'Enter', code: 'Enter', keyCode: 13, bubbles: true, composed: true }}));
+      }};
+
+      const fireClick = (el) => {{
+        if (!el) return;
+        el.dispatchEvent(new MouseEvent('mousedown', {{ bubbles: true, composed: true }}));
+        el.dispatchEvent(new MouseEvent('mouseup', {{ bubbles: true, composed: true }}));
+        el.dispatchEvent(new MouseEvent('click', {{ bubbles: true, composed: true }}));
       }};
 
       const matchTextHasPair = (t) => {{
@@ -783,24 +807,40 @@ async def extract_triunfobet_odds_cdp(
       // Si ya estamos viendo el partido directamente, saltar búsqueda
       let clickedEvent = false;
       const tryClickEvent = (curDocs) => {{
-        const nodes = queryAllDeep(curDocs, 'a, button, [role="button"], [role="link"], div, li');
+        // 1) Ruta exacta Altenar: EventBoxRoot -> CompetitorName -> click en CompetitorsWrapper
+        const boxes = queryAllDeep(curDocs, '[class*="EventBoxRoot"]');
+        for (const box of boxes) {{
+          const tx = (box.innerText || box.textContent || '').trim().replace(/\\s+/g, ' ');
+          const names = Array.from(box.querySelectorAll('[class*="CompetitorName"]'))
+            .map(e => (e.innerText || e.textContent || '').trim())
+            .filter(Boolean);
+          const pairLabel = names.length >= 2 ? `${{names[0]}} vs ${{names[1]}}` : tx;
+          const n = norm(pairLabel);
+          const okH = hasToken(n, homeTokens);
+          const okA = hasToken(n, awayTokens);
+          if (okH && okA) {{
+            const target = box.querySelector('[class*="CompetitorsWrapper"], [class*="EventBoxContainerBase"]') || box;
+            fireClick(target);
+            return pairLabel.slice(0, 120);
+          }} else if ((okH || okA) && candidates.length < 8) {{
+            if (!candidates.includes(pairLabel.slice(0, 100))) candidates.push(pairLabel.slice(0, 100));
+          }}
+        }}
+        // 2) Fallback genérico
+        const nodes = queryAllDeep(curDocs, 'a, button, [role="button"], [role="link"]');
         const hits = [];
         for (const el of nodes) {{
           if (!el.offsetParent && el.getBoundingClientRect().width === 0) continue;
           const tx = (el.innerText || el.textContent || '').trim().replace(/\\s+/g, ' ');
           if (tx.length < 6 || tx.length > 140) continue;
           const n = norm(tx);
-          const okH = hasToken(n, homeTokens);
-          const okA = hasToken(n, awayTokens);
-          if (okH && okA) {{
+          if (hasToken(n, homeTokens) && hasToken(n, awayTokens)) {{
             hits.push({{ el, tx }});
-          }} else if ((okH || okA) && (/\\bvs\\.?\\b|\\s-\\s/i.test(tx)) && candidates.length < 8) {{
-            if (!candidates.includes(tx)) candidates.push(tx);
           }}
         }}
         hits.sort((a, b) => a.tx.length - b.tx.length);
         if (hits.length > 0) {{
-          hits[0].el.click();
+          fireClick(hits[0].el);
           return hits[0].tx.slice(0, 120);
         }}
         return null;
@@ -860,95 +900,141 @@ async def extract_triunfobet_odds_cdp(
 
       if (clickedLabel) {{
         clickedEvent = true;
+        // Esperar navegación SPA Altenar hacia #/sport/66/.../event/{id}
+        const navDl = Date.now() + 4500;
+        while (Date.now() < navDl) {{
+          if (location.href.includes('/event/')) break;
+          await sleep(250);
+        }}
         await sleep(900);
         await waitNoSpin(3200);
         ({{ docs, crossOriginIframes }} = getDocs());
       }}
 
-      // Recolectar texto combinado (DOM + Shadow DOM + iframes) para extracción de cuotas
-      const allText = getDeepText(docs);
-      const parseOdds = (txt) => {{
-        const matches = txt.match(/\\b([1-9]\\d?[.,]\\d{{2}})\\b/g) || [];
-        return matches
-          .map(x => parseFloat(x.replace(',', '.')))
-          .filter(v => !Number.isNaN(v) && v >= 1.01 && v <= 40.0);
+      // Parser dual: cuotas Americanas (+320 / -175) y Decimales (1.57)
+      const parseOddToken = (s) => {{
+        const t = String(s || '').trim().replace(',', '.');
+        if (/^[+-]\\d{{3,4}}$/.test(t)) {{
+          const num = parseFloat(t);
+          if (!num) return null;
+          const dec = num > 0 ? (1 + num / 100) : (1 + 100 / Math.abs(num));
+          return (dec >= 1.01 && dec <= 40.0) ? Math.round(dec * 100) / 100 : null;
+        }}
+        if (/^[1-9]\\d?\\.\\d{{2}}$/.test(t)) {{
+          const dec = parseFloat(t);
+          return (dec >= 1.01 && dec <= 40.0) ? Math.round(dec * 100) / 100 : null;
+        }}
+        return null;
       }};
 
-      const findMarket = (patterns, minCount, maxLen = 280) => {{
-        for (const pat of patterns) {{
-          const re = new RegExp(pat, 'i');
-          const m = re.exec(allText);
-          if (m) {{
-            const chunk = allText.slice(m.index, m.index + maxLen);
-            const odds = parseOdds(chunk);
-            if (odds.length >= minCount) {{
-              return {{ found: true, header: m[0], odds, chunk: chunk.slice(0, 140) }};
+      const getLeafStream = (curDocs) => {{
+        const items = [];
+        for (const doc of curDocs) {{
+          const roots = collectRoots(doc, []);
+          const targetRoots = roots.length > 1 ? roots.filter(r => r !== doc) : roots;
+          for (const r of targetRoots) {{
+            for (const el of r.querySelectorAll('*')) {{
+              if (el.children.length === 0) {{
+                const tx = (el.innerText || el.textContent || '').trim();
+                if (tx) items.push(tx);
+              }}
             }}
           }}
         }}
-        return {{ found: false, odds: [] }};
+        return items;
       }};
 
-      const m1x2 = findMarket([
-        'resultado del partido',
-        'tiempo completo',
-        'ganador del partido',
-        '\\\\b1x2\\\\b',
-        'match result',
-        'full time result',
-        'resultado final',
-      ], 3, 260);
+      let leaf = getLeafStream(docs);
 
-      const mDC = findMarket([
-        'doble oportunidad',
-        'double chance',
-      ], 3, 220);
+      // Si el acordeón 'Ambos equipos marcan' está colapsado, expandirlo con composed: true
+      const tryExpandBtts = () => {{
+        const idxB = leaf.findIndex(x => /^ambos equipos marcan$/i.test(x));
+        if (idxB < 0) return false;
+        const win = leaf.slice(idxB + 1, idxB + 10);
+        const oddsInWin = win.map(parseOddToken).filter(v => v !== null);
+        if (oddsInWin.length >= 2) return false;
+        const hdrs = queryAllDeep(docs, 'div, span, button, p');
+        const target = hdrs.find(el => el.children.length <= 2 && /^ambos equipos marcan$/i.test((el.innerText || el.textContent || '').trim()));
+        if (target) {{
+          fireClick(target);
+          return true;
+        }}
+        return false;
+      }};
+      if (tryExpandBtts()) {{
+        await sleep(800);
+        ({{ docs, crossOriginIframes }} = getDocs());
+        leaf = getLeafStream(docs);
+      }}
 
-      const mBtts = findMarket([
-        'ambos equipos marcan',
-        'ambos equipos anotan',
-        'ambos anotan',
-        'both teams to score',
-        '\\\\bbtts\\\\b',
-      ], 2, 200);
+      const collectOddsAfter = (startIdx, count, maxScan = 16) => {{
+        const found = [];
+        for (let i = startIdx; i < Math.min(leaf.length, startIdx + maxScan); i++) {{
+          const v = parseOddToken(leaf[i]);
+          if (v !== null) found.push(v);
+          if (found.length >= count) break;
+        }}
+        return found;
+      }};
 
+      // 1X2: buscar el encabezado ^1x2$ que NO pertenece a CUOTAS MEJORADAS
+      let odds1x2 = [];
+      for (let i = 0; i < leaf.length; i++) {{
+        if (/^(1x2|resultado del partido|tiempo completo|ganador del partido|match result)$/i.test(leaf[i])) {{
+          const prevWindow = leaf.slice(Math.max(0, i - 4), i).join(' ').toUpperCase();
+          if (prevWindow.includes('CUOTAS MEJORADAS') || prevWindow.includes('BOOST')) continue;
+          const next3 = collectOddsAfter(i + 1, 3, 14);
+          if (next3.length === 3) {{
+            odds1x2 = next3;
+            break;
+          }}
+        }}
+      }}
+
+      // Doble oportunidad
+      let oddsDC = [];
+      const dcIdx = leaf.findIndex(x => /^(doble oportunidad|double chance)$/i.test(x));
+      if (dcIdx >= 0) {{
+        const next3 = collectOddsAfter(dcIdx + 1, 3, 14);
+        if (next3.length === 3) oddsDC = next3;
+      }}
+
+      // BTTS (Ambos equipos marcan) — evitar coincidencias dentro de CUOTAS MEJORADAS
+      let oddsBtts = [];
+      for (let i = 0; i < leaf.length; i++) {{
+        if (/^(ambos equipos marcan|ambos equipos anotan|both teams to score)$/i.test(leaf[i])) {{
+          const prevW = leaf.slice(Math.max(0, i - 4), i).join(' ').toUpperCase();
+          if (prevW.includes('CUOTAS MEJORADAS') || prevW.includes('BOOST')) continue;
+          const slice = leaf.slice(i + 1, i + 10);
+          const hasYesNo = slice.some(x => /^(s[ií]|yes|no)$/i.test(x));
+          const next2 = collectOddsAfter(i + 1, 2, 10);
+          if (next2.length === 2 && (hasYesNo || slice.length >= 2)) {{
+            oddsBtts = next2;
+            break;
+          }}
+        }}
+      }}
+
+      // Total de goles (O/U 1.5, 2.5, 3.5)
       const golesOU = {{}};
-      for (const line of ['1.5', '2.5', '3.5']) {{
-        const esc = line.replace('.', '[.,]');
-        const re = new RegExp(`(?:m[áa]s|over)[^\\\\d]{{0,18}}${{esc}}[^\\\\d]{{0,35}}([1-9]\\\\d?[.,]\\\\d{{2}})[\\\\s\\\\S]{{0,90}}(?:menos|under)[^\\\\d]{{0,18}}${{esc}}[^\\\\d]{{0,35}}([1-9]\\\\d?[.,]\\\\d{{2}})`, 'i');
-        const mm = re.exec(allText);
-        if (mm) {{
-          const ov = parseFloat(mm[1].replace(',', '.'));
-          const un = parseFloat(mm[2].replace(',', '.'));
-          if (ov >= 1.01 && ov <= 40 && un >= 1.01 && un <= 40) {{
+      for (let i = 0; i < leaf.length; i++) {{
+        const mOv = /^(?:m[áa]s de|over)\\s*(1\\.5|2\\.5|3\\.5)$/i.exec(leaf[i]);
+        if (mOv) {{
+          const line = mOv[1];
+          const ov = parseOddToken(leaf[i + 1]);
+          const mUn = /^(?:menos de|under)\\s*(1\\.5|2\\.5|3\\.5)$/i.exec(leaf[i + 2] || '');
+          const un = (mUn && mUn[1] === line) ? parseOddToken(leaf[i + 3]) : null;
+          if (ov !== null && un !== null && !golesOU[line]) {{
             golesOU[line] = [ov, un];
           }}
         }}
       }}
 
+      // Corners y Tarjetas O/U si aparecen visibles
       const cornersOU = {{}};
-      const mCorner = /(?:c[óo]rners?|tiros de esquina)[\\s\\S]{{0,240}}/i.exec(allText);
-      if (mCorner) {{
-        for (const line of ['8.5', '9.5', '10.5']) {{
-          const esc = line.replace('.', '[.,]');
-          const rc = new RegExp(`(?:m[áa]s|over)[^\\\\d]{{0,16}}${{esc}}[^\\\\d]{{0,30}}([1-9]\\\\d?[.,]\\\\d{{2}})[\\\\s\\\\S]{{0,80}}(?:menos|under)[^\\\\d]{{0,16}}${{esc}}[^\\\\d]{{0,30}}([1-9]\\\\d?[.,]\\\\d{{2}})`, 'i');
-          const cm = rc.exec(mCorner[0]);
-          if (cm) cornersOU[line] = [parseFloat(cm[1].replace(',', '.')), parseFloat(cm[2].replace(',', '.'))];
-        }}
-      }}
-
       const tarjetasOU = {{}};
-      const mCards = /(?:tarjetas|cards)[\\s\\S]{{0,240}}/i.exec(allText);
-      if (mCards) {{
-        for (const line of ['3.5', '4.5', '5.5']) {{
-          const esc = line.replace('.', '[.,]');
-          const rt = new RegExp(`(?:m[áa]s|over)[^\\\\d]{{0,16}}${{esc}}[^\\\\d]{{0,30}}([1-9]\\\\d?[.,]\\\\d{{2}})[\\\\s\\\\S]{{0,80}}(?:menos|under)[^\\\\d]{{0,16}}${{esc}}[^\\\\d]{{0,30}}([1-9]\\\\d?[.,]\\\\d{{2}})`, 'i');
-          const tm = rt.exec(mCards[0]);
-          if (tm) tarjetasOU[line] = [parseFloat(tm[1].replace(',', '.')), parseFloat(tm[2].replace(',', '.'))];
-        }}
-      }}
-
-      const loginWall = /iniciar sesi[óo]n|log\\s*in|ingresar a tu cuenta/i.test(allText) && !clickedEvent && m1x2.odds.length < 3;
+      const allText = leaf.join('\\n').slice(0, 28000);
+      const loginWall = /iniciar sesi[óo]n|log\\s*in|ingresar a tu cuenta/i.test(allText) && !clickedEvent && odds1x2.length < 3;
 
       return {{
         pageUrl: location.href,
@@ -958,14 +1044,14 @@ async def extract_triunfobet_odds_cdp(
         clickedLabel,
         candidates,
         loginWall,
-        has1x2: m1x2.found && m1x2.odds.length >= 3,
-        odds_1x2: m1x2.odds.slice(0, 3),
-        doble_oportunidad: mDC.found ? mDC.odds.slice(0, 3) : [],
-        btts: mBtts.found ? mBtts.odds.slice(0, 2) : [],
+        has1x2: odds1x2.length === 3,
+        odds_1x2: odds1x2,
+        doble_oportunidad: oddsDC,
+        btts: oddsBtts,
         goles_ou: golesOU,
         corners_ou: cornersOU,
         tarjetas_ou: tarjetasOU,
-        textPreview: allText.slice(0, 320),
+        textPreview: leaf.slice(0, 40).join(' | ').slice(0, 320),
       }};
     }})()
     """
@@ -1012,18 +1098,27 @@ async def extract_triunfobet_odds_cdp(
             "triunfobet_detail": "Respuesta inesperada del DOM de TriunfoBet.",
         }
 
-    # Validar emparejamiento 4 capas en Python si hubo clic o candidatos
+    # Validar emparejamiento 4 capas en Python (incluye nombres cortos de Altenar ej. 'Swansea' -> 'Swansea City')
     clicked_label = str(val.get("clickedLabel") or "").strip()
     if clicked_label:
         mp = match_pair(home_team, away_team, clicked_label, kickoff, league)
         if mp["status"] == "REVISAR_MATCH":
-            return {
-                "ok": False,
-                "triunfobet_status": "REVISAR_MATCH",
-                "candidate_name": clicked_label,
-                "triunfobet_detail": f"Emparejamiento ambiguo en TriunfoBet: {mp['reason']}",
-                "page_title": val.get("pageTitle"),
-            }
+            parts = re.split(r"\s+vs\.?\s+", clicked_label, flags=re.IGNORECASE)
+            short_ok = False
+            if len(parts) == 2:
+                nh_s, na_s = normalize_name(home_team), normalize_name(away_team)
+                nh_o, na_o = normalize_name(parts[0]), normalize_name(parts[1])
+                ok_h = (nh_o == nh_s) or (len(nh_o) >= 5 and nh_s.split(" ")[0] == nh_o)
+                ok_a = (na_o == na_s) or (len(na_o) >= 5 and na_s.split(" ")[0] == na_o)
+                short_ok = ok_h and ok_a
+            if not short_ok:
+                return {
+                    "ok": False,
+                    "triunfobet_status": "REVISAR_MATCH",
+                    "candidate_name": clicked_label,
+                    "triunfobet_detail": f"Emparejamiento ambiguo en TriunfoBet: {mp['reason']}",
+                    "page_title": val.get("pageTitle"),
+                }
 
     extracted: Dict[str, Any] = {}
     if val.get("has1x2") and len(val.get("odds_1x2") or []) == 3:

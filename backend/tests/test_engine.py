@@ -475,3 +475,15 @@ def test_v19_english_ai_parser_and_category_map():
     assert parsed["goles_prob"]["over_2_5"] == 0.54
     assert parsed["estimados_ia"]["tarjetas_amarillas"] == 3.5
     assert parsed["estimados_ia"]["corners_totales"] == 10.5
+
+
+def test_v191_american_odds_conversion():
+    from automation.sofascore_triunfobet import american_to_decimal
+
+    assert american_to_decimal("-175") == 1.57
+    assert american_to_decimal("+320") == 4.2
+    assert american_to_decimal("+466") == 5.66
+    assert american_to_decimal("-155") == 1.65
+    assert american_to_decimal("+120") == 2.2
+    assert american_to_decimal("1.85") == 1.85
+    assert american_to_decimal("--") is None
