@@ -273,10 +273,25 @@ def compute_pass_diff(
     for dropped in sorted(prev_key - curr_key):
         lineup_changes.append(f"Rotación/Ausencia de jugador clave: {dropped}")
 
-    # Regla PDF 2 §5.1 y §5.2: POSIBLES no dispara alerta; CONFIRMADAS con cambios o movimiento >= threshold / Steam Move sí.
+    # Regla PDF 2 §5.1/5.2 + v2.2.0 Sección 6 (POSIBLES → CONFIRMADAS)
     confirmed_now = curr_state == "CONFIRMADAS"
+    prev_titulares = set(prev_lineup.get("titulares_local") or []) | set(prev_lineup.get("titulares_visita") or [])
+    curr_titulares = set(curr_input.alineaciones.titulares_local or []) | set(curr_input.alineaciones.titulares_visita or [])
+    missing_from_prev_xi = sorted(prev_titulares - curr_titulares) if (prev_titulares and curr_titulares) else []
+    dropped_keys = sorted((prev_key - curr_key) | set(missing_from_prev_xi))
+    unexpected_absences = sorted(new_bajas | set(dropped_keys))
+    lineup_verdict_badge: Optional[str] = None
+    if prev_state == "POSIBLES" and curr_state == "CONFIRMADAS":
+        if unexpected_absences:
+            lineup_verdict_badge = "CAMBIO_ONCE_TITULAR"
+            lineup_changes.append(
+                "CAMBIO_ONCE_TITULAR: ausencia imprevista de " + ", ".join(unexpected_absences[:4])
+            )
+        else:
+            lineup_verdict_badge = "CONFIRMADO CON ONCE TITULAR"
+
     critical_odds = max_odds_move >= float(drift_threshold) or steam_move
-    critical_lineup = confirmed_now and (bool(new_bajas) or bool(prev_key - curr_key))
+    critical_lineup = confirmed_now and bool(unexpected_absences)
     critical_change = (confirmed_now and critical_odds) or critical_lineup or (
         prev_pass["calidad"] != curr_report["calidad"]
     )
@@ -305,11 +320,20 @@ def compute_pass_diff(
     else:
         summary = "CAMBIO DETECTADO: " + ", ".join(reasons) + "."
 
+    ev_stable = (ev_delta is not None and abs(float(ev_delta)) < 1e-6) or (prev_ev is None and curr_ev is None)
+    no_changes = (max_odds_move == 0.0) and ev_stable and (not lineup_changes)
+    estado_seguimiento = "RECALCULO_NOTIFICADO" if (critical_change or not no_changes) else "SEGUIMIENTO_ACTIVO"
+
     return {
         "is_baseline": False,
         "critical_change": critical_change,
         "steam_move": steam_move,
         "max_imp_move_pct": round(max_imp_move * 100, 2),
+        "max_odds_move": round(max_odds_move, 3),
+        "no_changes": no_changes,
+        "estado_seguimiento": estado_seguimiento,
+        "lineup_verdict_badge": lineup_verdict_badge,
+        "unexpected_absences": unexpected_absences,
         "summary": summary,
         "odds_deltas": odds_deltas,
         "novig_deltas": novig_deltas,
@@ -355,8 +379,8 @@ def save_audit_pass(
     conn = get_conn()
     try:
         existing = conn.execute("SELECT * FROM matches WHERE id = ?", (mid,)).fetchone()
-        # Regla PDF §3.2: al importar cartelera, NO sobreescribir partidos ya auditados (LISTO)
-        if existing and override_audit_status == "PENDIENTE" and existing["estado_auditoria"] == "LISTO":
+        # Regla PDF §3.2 + v2.2.0: al importar cartelera, NO sobreescribir partidos ya LISTO o LISTO_PARA_SELLAR
+        if existing and override_audit_status == "PENDIENTE" and existing["estado_auditoria"] in ("LISTO", "LISTO_PARA_SELLAR"):
             conn.execute(
                 """
                 UPDATE matches SET
@@ -396,12 +420,42 @@ def save_audit_pass(
         diff = compute_pass_diff(prev_pass, m, report)
         pass_id = str(uuid.uuid4())[:12]
 
-        # Estado de auditoría / semáforo
+        # Sección 6 · Transición POSIBLES → CONFIRMADAS sin borrar el análisis previo
+        b6_ref = report["reporte_8_bloques"]["bloque_6_veredicto"]
+        lv_badge = diff.get("lineup_verdict_badge")
+        if lv_badge == "CONFIRMADO CON ONCE TITULAR":
+            b6_ref["lineup_verdict_badge"] = lv_badge
+            report["lineup_verdict_badge"] = lv_badge
+        elif lv_badge == "CAMBIO_ONCE_TITULAR":
+            b6_ref["lineup_verdict_badge"] = lv_badge
+            report["lineup_verdict_badge"] = lv_badge
+            abs_names = ", ".join(diff.get("unexpected_absences") or []) or "jugador clave"
+            if report.get("mejor_pick") and "score" in report["mejor_pick"]:
+                report["mejor_pick"]["score"] = round(max(0.0, float(report["mejor_pick"]["score"]) - 5.0), 2)
+            # Degrada clasificación: CALIDAD A -> CALIDAD B -> SIN PICK
+            if report["calidad"] == "CALIDAD A":
+                report["calidad"] = "CALIDAD B"
+                report["etiqueta_bloque_6"] = "CALIDAD B · LA MENOS MALA"
+            elif report["calidad"] == "CALIDAD B":
+                report["calidad"] = "SIN PICK"
+                report["etiqueta_bloque_6"] = "SIN PICK"
+            b6_ref["etiqueta_auditoria"] = report["calidad"]
+            b6_ref["etiqueta_bloque_6"] = report["etiqueta_bloque_6"]
+            extra_note = f" Alerta CAMBIO_ONCE_TITULAR: baja imprevista de {abs_names}; se aplicó ajuste conservador."
+            report["razon"] = (report.get("razon") or "") + extra_note
+            b6_ref["razon"] = report["razon"]
+            b6_ref["justificacion_logica"] = (b6_ref.get("justificacion_logica") or "") + extra_note
+            diff["verdict_change"] = f"CAMBIO_ONCE_TITULAR → {report['etiqueta_bloque_6']}"
+
+        # Estado de auditoría / semáforo + Máquina de estados auto-cierre (Sección 1)
         calidad = override_calidad or report["calidad"]
         cambio_flag = 1 if (diff.get("critical_change") and override_audit_status != "PENDIENTE") else 0
         cambio_motivo = diff.get("summary") if cambio_flag else None
         if override_audit_status:
             estado_auditoria = override_audit_status
+        elif pass_number >= 3 and diff.get("no_changes") and calidad in ("CALIDAD A", "CALIDAD B", "SIN PICK"):
+            estado_auditoria = "LISTO_PARA_SELLAR"
+            diff["estado_seguimiento"] = "LISTO_PARA_SELLAR"
         else:
             estado_auditoria = (
                 "REVISAR"

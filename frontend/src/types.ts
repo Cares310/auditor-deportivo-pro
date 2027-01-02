@@ -193,6 +193,8 @@ export interface MatchReport {
       titulo: string;
       la_buena: string;
       la_menos_mala: string;
+      dinero_real?: string;
+      lineup_verdict_badge?: string;
       bankroll_prueba: string;
       etiqueta_auditoria: string;
       etiqueta_bloque_6?: string;
@@ -230,11 +232,13 @@ export interface MatchReport {
     bloque_7_escalera: {
       titulo: string;
       piso_cuota: number;
+      techo_cuota_unitaria?: number;
       rango_combinado: string;
       max_selecciones: number;
       max_bet_builders: number;
       decision: string;
       pick_b7?: string;
+      motivo_tecnico?: string;
       seleccion?: { label: string; cuota: number; key: string } | null;
       cuota_referencia: number | null;
       veto_bet_builder: boolean;
@@ -246,6 +250,7 @@ export interface MatchReport {
       pick_b8?: string;
       ira?: number | null;
       heredado_bloque_7?: boolean;
+      es_alternativa_secundaria?: boolean;
       seleccion?: { label: string; cuota: number; key: string } | null;
       motivo: string;
       alternativa_secundaria: string | null;

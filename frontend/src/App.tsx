@@ -235,10 +235,10 @@ function App() {
         const aiTag = diag.sofascore_ai_found ? 'IA Pro OK' : 'SofaScore API';
         const tbTag =
           diag.triunfobet_status === 'OK'
-            ? 'TriunfoBet OK'
-            : diag.triunfobet_detail || `TriunfoBet: ${diag.triunfobet_status}`;
+            ? 'Odds SofaScore PRO OK'
+            : diag.triunfobet_detail || `Odds SofaScore: ${diag.triunfobet_status}`;
         notify(
-          `Re-auditoría CDP (${aiTag} · ${tbTag})`,
+          `Re-auditoría SofaScore PRO (${aiTag} · ${tbTag})`,
           diag.triunfobet_status === 'OK' ? 'ok' : 'info'
         );
       } else {
@@ -482,6 +482,7 @@ function App() {
       const pending = (freshDay.matches || []).filter(
         (m) =>
           m.estado_auditoria !== 'LISTO' &&
+          m.estado_auditoria !== 'LISTO_PARA_SELLAR' &&
           m.estado_partido !== 'EN VIVO' &&
           m.estado_partido !== 'FINALIZADO'
       );
@@ -512,7 +513,7 @@ function App() {
       (m) =>
         m.estado_partido !== 'EN VIVO' &&
         m.estado_partido !== 'FINALIZADO' &&
-        (forceGlobal || m.estado_auditoria !== 'LISTO')
+        (forceGlobal || (m.estado_auditoria !== 'LISTO' && m.estado_auditoria !== 'LISTO_PARA_SELLAR'))
     );
     if (!queue.length) {
       notify('No hay partidos pendientes para auditar. Marca "Forzar re-auditoría global" para reconstruir.', 'info');
@@ -882,8 +883,8 @@ function App() {
 
         <footer className="border-t border-[#22303C] bg-[#141D26]/60 py-3.5 px-4 sm:px-6 mt-4">
           <div className="max-w-[1600px] mx-auto flex flex-wrap items-center justify-between gap-3">
-            <div className="text-[11px] text-slate-500">
-              Auditor Deportivo Pro · Uso estrictamente informativo y analítico. No realiza apuestas ni interactúa con cuentas transaccionales.
+            <div className="text-[11px] text-slate-400">
+              Auditor Deportivo Pro — SofaScore PRO | Inteligencia Local de Auditoría.
             </div>
             <MaxivDeveloperCredit variant="dark" />
           </div>

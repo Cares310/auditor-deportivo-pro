@@ -2,9 +2,58 @@ from __future__ import annotations
 
 import datetime as dt
 import math
+import re
 from typing import Any, Dict, List, Optional, Tuple
 
 from models import MatchInput
+
+
+def sanitizar_racha(texto_racha: str) -> str:
+    """Corrige glifo OCR 'O'/'o' por '0' en rachas tipo 'OV-2E-3D' -> '0V-2E-3D'."""
+    if not texto_racha:
+        return "0V-0E-0D"
+    limpio = re.sub(r"(?i)\b[oO](?=[VED])", "0", texto_racha.strip())
+    limpio = re.sub(r"[\(\[\-][oO](?=[VED])", lambda m: m.group(0)[0] + "0", limpio)
+    return limpio
+
+
+def calcular_overround_y_novig(o1: float, ox: float, o2: float) -> Tuple[float, float, float, float]:
+    """Implementación canónica: Overround comercial y probabilidades justas (No-Vig) de 1X2."""
+    p_raw1 = 1.0 / o1
+    p_rawx = 1.0 / ox
+    p_raw2 = 1.0 / o2
+    overround = p_raw1 + p_rawx + p_raw2
+    return overround, p_raw1 / overround, p_rawx / overround, p_raw2 / overround
+
+
+def generar_matriz_poisson(lambda_l: float, lambda_v: float, max_goles: int = 7) -> Dict[str, float]:
+    """Implementación canónica: matriz 1X2 y totales U/O 2.5 y 3.5 con λ = (GF + GC) / 2."""
+    p_local = p_empate = p_visita = p_u25 = p_u35 = 0.0
+    for i in range(max_goles + 1):
+        p_i = poisson_pmf(lambda_l, i)
+        for j in range(max_goles + 1):
+            p_j = poisson_pmf(lambda_v, j)
+            p_marcador = p_i * p_j
+            if i > j:
+                p_local += p_marcador
+            elif i == j:
+                p_empate += p_marcador
+            else:
+                p_visita += p_marcador
+            total_goles = i + j
+            if total_goles < 2.5:
+                p_u25 += p_marcador
+            if total_goles < 3.5:
+                p_u35 += p_marcador
+    return {
+        "p_local": p_local,
+        "p_empate": p_empate,
+        "p_visita": p_visita,
+        "p_u25": p_u25,
+        "p_o25": 1.0 - p_u25,
+        "p_u35": p_u35,
+        "p_o35": 1.0 - p_u35,
+    }
 
 
 MARGIN_THRESHOLDS: Dict[str, Tuple[float, float]] = {
@@ -327,7 +376,8 @@ def auditar_partido(m: MatchInput) -> Dict[str, Any]:
         poisson_split = None
 
     p_glob = poisson_glob["probs"]
-    p_sp = poisson_split["probs"] if poisson_split else p_glob
+    # Regla anti-duplicación silenciosa (Sección 4): si no hay splits reales, usar None (UI/PDF muestran "N/D (usando Global)").
+    p_sp: Optional[Dict[str, float]] = poisson_split["probs"] if poisson_split else None
 
     # 3. Normalizar probabilidad BTTS IA
     btts_pick_is_si = ia.btts_ia.pick.lower().startswith("s")
@@ -387,9 +437,12 @@ def auditar_partido(m: MatchInput) -> Dict[str, Any]:
             }
         )
 
-    _add_row("1", "1 (Gana Local)", cuotas_1x2.get("1"), ia.prob_1x2.get("1"), p_glob["1"], p_sp["1"], nv_1x2.get("1"), ov_1x2, "1x2")
-    _add_row("X", "X (Empate)", cuotas_1x2.get("X"), ia.prob_1x2.get("X"), p_glob["X"], p_sp["X"], nv_1x2.get("X"), ov_1x2, "1x2")
-    _add_row("2", "2 (Gana Visitante)", cuotas_1x2.get("2"), ia.prob_1x2.get("2"), p_glob["2"], p_sp["2"], nv_1x2.get("2"), ov_1x2, "1x2")
+    def _ps(key_name: str) -> Optional[float]:
+        return p_sp.get(key_name) if p_sp is not None else None
+
+    _add_row("1", "1 (Gana Local)", cuotas_1x2.get("1"), ia.prob_1x2.get("1"), p_glob["1"], _ps("1"), nv_1x2.get("1"), ov_1x2, "1x2")
+    _add_row("X", "X (Empate)", cuotas_1x2.get("X"), ia.prob_1x2.get("X"), p_glob["X"], _ps("X"), nv_1x2.get("X"), ov_1x2, "1x2")
+    _add_row("2", "2 (Gana Visitante)", cuotas_1x2.get("2"), ia.prob_1x2.get("2"), p_glob["2"], _ps("2"), nv_1x2.get("2"), ov_1x2, "1x2")
 
     if tb.doble_oportunidad:
         p1x_ia = ia.prob_1x2.get("1", 0) + ia.prob_1x2.get("X", 0)
@@ -405,14 +458,14 @@ def auditar_partido(m: MatchInput) -> Dict[str, Any]:
                 ov_do: Optional[float] = ov_pair
             else:
                 nv_do, ov_do = None, None
-            _add_row(do_key, f"Doble Op. {do_key}", c_do, do_ia, p_glob[do_key], p_sp[do_key], nv_do, ov_do, "1x2")
+            _add_row(do_key, f"Doble Op. {do_key}", c_do, do_ia, p_glob[do_key], _ps(do_key), nv_do, ov_do, "1x2")
 
     if tb.btts:
         si_odds = tb.btts.get("Si") or tb.btts.get("Sí")
         no_odds = tb.btts.get("No")
         nv_si = nv_btts.get("Si") or nv_btts.get("Sí")
-        _add_row("BTTS_Si", "BTTS — Sí", si_odds, prob_ia_btts_si, p_glob["BTTS_Si"], p_sp["BTTS_Si"], nv_si, ov_btts, "btts_goles")
-        _add_row("BTTS_No", "BTTS — No", no_odds, prob_ia_btts_no, p_glob["BTTS_No"], p_sp["BTTS_No"], nv_btts.get("No"), ov_btts, "btts_goles")
+        _add_row("BTTS_Si", "BTTS — Sí", si_odds, prob_ia_btts_si, p_glob["BTTS_Si"], _ps("BTTS_Si"), nv_si, ov_btts, "btts_goles")
+        _add_row("BTTS_No", "BTTS — No", no_odds, prob_ia_btts_no, p_glob["BTTS_No"], _ps("BTTS_No"), nv_btts.get("No"), ov_btts, "btts_goles")
 
     goles_ia = ia.goles_prob or {}
     for line, info in sorted(goles_margins.items(), key=lambda x: float(x[0])):
@@ -428,12 +481,12 @@ def auditar_partido(m: MatchInput) -> Dict[str, Any]:
             u_ia = 1.0 - goles_ia[o_key_ia]
         _add_row(
             f"Over_{line}", f"Más de {line} goles", o_cuota, o_ia,
-            p_glob.get(f"Over_{line}"), p_sp.get(f"Over_{line}"),
+            p_glob.get(f"Over_{line}"), _ps(f"Over_{line}"),
             info["novig"].get("Over"), info["overround"], "btts_goles"
         )
         _add_row(
             f"Under_{line}", f"Menos de {line} goles", u_cuota, u_ia,
-            p_glob.get(f"Under_{line}"), p_sp.get(f"Under_{line}"),
+            p_glob.get(f"Under_{line}"), _ps(f"Under_{line}"),
             info["novig"].get("Under"), info["overround"], "btts_goles"
         )
 
@@ -469,8 +522,8 @@ def auditar_partido(m: MatchInput) -> Dict[str, Any]:
     else:
         nivel_coherencia, bono_coherencia = "Incongruencia Grave", -25.0
 
-    # C4 — P_est, EV, Score (0..100) e IRA por mercado
-    bono_lineups = 15.0 if L == "CONFIRMADAS" else (5.0 if L == "POSIBLES" else 0.0)
+    # C4 — P_est, EV, Score (0..100) e IRA por mercado (calibración definitiva v2.2.0 · Sección 5)
+    bono_lineups = 15.0 if L == "CONFIRMADAS" else (12.0 if L == "POSIBLES" else 5.0)
     for row in comparativa_rows:
         c_m = float(row["cuota_real"])
         nv_row = row["prob_novig"]
@@ -484,14 +537,17 @@ def auditar_partido(m: MatchInput) -> Dict[str, Any]:
             p_est = p_novig_pct
             delta_row = 0.0
         ev_pct = ((p_est / 100.0) * c_m - 1.0) * 100.0
+        # Escala definitiva Bono EV (Sección 5): corrige error tipográfico previo (+5 → +25) y penaliza EV < -2%
         if ev_pct >= 5.0:
-            bono_ev = 5.0
+            bono_ev = 25.0
         elif ev_pct >= 2.0:
             bono_ev = 15.0
         elif ev_pct >= 0.0:
             bono_ev = 8.0
-        else:
+        elif ev_pct >= -2.0:
             bono_ev = 0.0
+        else:
+            bono_ev = -15.0
         imp_row = row.get("total_imp") or 0.0
         if row["tipo_mercado"] == "1x2":
             pen_ov = 8.0 if 1.1200 < imp_row <= 1.2500 else 0.0
@@ -503,6 +559,7 @@ def auditar_partido(m: MatchInput) -> Dict[str, Any]:
         row["score"] = round(score, 2)
         row["ira"] = round(ev_pct * (score / 100.0), 3)
         row["delta_p"] = round(delta_row, 3)
+        row["bono_ev"] = bono_ev
         row["descalificado"] = c_m < 1.10
 
     # Evaluar Bet Builder
@@ -512,12 +569,14 @@ def auditar_partido(m: MatchInput) -> Dict[str, Any]:
     clima_adverso = m.clima_adverso or m.clima.adverso
     fuente_valida = tb.fuente.strip().lower() in ("sofascore pro", "sofascore odds", "sofascore", "triunfobet")
 
+    # Matriz definitiva Bloque 6 (Sección 5 — deroga umbrales v2.1.0)
     def _qualifies_a(r: Dict[str, Any]) -> bool:
         return (
             r["cuota_real"] >= 1.10
-            and r["ev_pct"] >= 2.0
-            and r["score"] >= 75.0
-            and delta_p_max <= 12.0
+            and r["ev_pct"] >= 1.5
+            and r["score"] >= 68.0
+            and delta_p_max <= 6.0
+            and imp_1x2 <= 1.0800
             and not bajas_criticas
             and not clima_adverso
         )
@@ -526,7 +585,9 @@ def auditar_partido(m: MatchInput) -> Dict[str, Any]:
         return (
             r["cuota_real"] >= 1.10
             and r["ev_pct"] >= -3.0
-            and r["score"] >= 55.0
+            and r["score"] >= 52.0
+            and delta_p_max <= 12.0
+            and imp_1x2 <= 1.1000
             and not (delta_p_max > 12.0 and L != "CONFIRMADAS")
         )
 
@@ -548,57 +609,128 @@ def auditar_partido(m: MatchInput) -> Dict[str, Any]:
         if pia_val is not None and pg_val is not None and abs(pia_val - pg_val) > 0.18:
             divergencia_modelos = True
 
-    # C5 — Bloque 6: Veredicto consolidado excluyente
+    # C6 — Selección independiente de Bloques 7 y 8 (se evalúa antes del sello final para respetar coherencia B6 ↔ B7)
+    operable = c1_ok and fuente_valida and not alerta_ia
+    b7_winner: Optional[Dict[str, Any]] = None
+    b8_winner: Optional[Dict[str, Any]] = None
+    b8_heredado = False
+    b8_alternativa_secundaria = False
+    b8_pool: List[Dict[str, Any]] = []
+    if operable:
+        # Bloque 7 (Escalera): unitarias 1.10–1.60; baja varianza o 1X2 con probabilidad >= 70%
+        b7_pool = [
+            r for r in comparativa_rows
+            if not r["descalificado"]
+            and 1.10 <= r["cuota_real"] <= 1.60
+            and delta_p_max <= 12.0
+            and r["delta_p"] <= 12.0
+            and (
+                r["key"] in B7_LOW_VARIANCE_KEYS
+                or (r["key"] in ("1", "X", "2") and r["p_est"] >= 70.0)
+            )
+        ]
+        if b7_pool:
+            b7_winner = sorted(
+                b7_pool,
+                key=lambda r: (-r["p_est"], -r["score"], r["delta_p"], B7_PRECEDENCE.get(r["key"], 9)),
+            )[0]
+
+        # Bloque 8 (Superlibre): totalmente libre (sin piso ni techo de cuota), ordenado por índice de retorno ajustado
+        valid_b8 = [r for r in comparativa_rows if r["cuota_real"] > 1.0]
+        b8_primary = sorted(
+            [r for r in valid_b8 if r["ev_pct"] >= 0.0],
+            key=lambda r: (-r["ira"], -r["p_est"], B8_LIQUIDITY.get(r["key"], 9)),
+        )
+        if b8_primary:
+            b8_pool = b8_primary
+            b8_winner = b8_primary[0]
+        else:
+            # Contingencia Sección 5: EV >= -2.5% y Score >= 55.0 => Alternativa Secundaria (Riesgo Moderado)
+            b8_cont = sorted(
+                [r for r in valid_b8 if r["ev_pct"] >= -2.5 and r["score"] >= 55.0],
+                key=lambda r: (-r["score"], -r["ev_pct"], -r["p_est"], B8_LIQUIDITY.get(r["key"], 9)),
+            )
+            if b8_cont:
+                b8_pool = b8_cont
+                b8_winner = b8_cont[0]
+                b8_alternativa_secundaria = True
+
+    # C5 — Bloque 6: Veredicto consolidado excluyente + coherencia obligatoria B6 ↔ B7
     if not c1_ok:
         calidad = "REAUDITAR"
         etiqueta_b6 = "REAUDITAR"
         razon = (
-            "C1: cuotas 1X2 incompletas o inválidas."
-            if not cuotas_1x2_completa
-            else f"C1: overround 1X2 = {imp_1x2:.4f} fuera de [1.0100, 1.2500]."
-        ) + " Requiere nueva extracción en SofaScore PRO."
+            "Las cuotas principales 1X2 están incompletas o presentan valores inconsistentes. "
+            "Se recomienda re-auditar el partido en SofaScore PRO para obtener una lectura confiable."
+        )
     elif not fuente_valida or alerta_ia:
         calidad = "SIN PICK"
         etiqueta_b6 = "SIN PICK"
         razon = (
-            f"Fuente de cuotas no verificada ({tb.fuente})."
+            "La fuente de cuotas registrada no corresponde a una lectura válida de SofaScore PRO. "
+            "Actualice los datos antes de tomar una decisión operativa."
             if not fuente_valida
-            else f"Inconsistencia aritmética en probabilidades IA (suma = {suma_ia:.3f})."
+            else "Las probabilidades reportadas por el módulo de análisis presentan un desajuste en su suma total. "
+                 "Conviene aguardar una nueva lectura verificada."
         )
     elif mejor_pick is not None and _qualifies_a(mejor_pick):
         calidad = "CALIDAD A"
         etiqueta_b6 = "CALIDAD A · LA BUENA"
         razon = (
-            f"C5: {mejor_pick['mercado']} @ {mejor_pick['cuota_real']:.2f} con EV {mejor_pick['ev_pct']:+.2f}%, "
-            f"Score {mejor_pick['score']:.1f}/100 y ΔP_max {delta_p_max:.1f}% (≤ 12%)."
+            f"Alta convergencia entre la lectura estadística y el mercado en {mejor_pick['mercado']} a cuota "
+            f"{mejor_pick['cuota_real']:.2f}. El valor proyectado se mantiene favorable con márgenes controlados "
+            "y sin bajas críticas reportadas."
         )
     elif mejor_pick is not None and _qualifies_b(mejor_pick):
         calidad = "CALIDAD B"
         etiqueta_b6 = "CALIDAD B · LA MENOS MALA"
         razon = (
-            f"C5: concesión controlada en {mejor_pick['mercado']} @ {mejor_pick['cuota_real']:.2f} "
-            f"(EV {mejor_pick['ev_pct']:+.2f}% ≥ -3%, Score {mejor_pick['score']:.1f}/100 ≥ 55)."
+            f"Concesión controlada en {mejor_pick['mercado']} a cuota {mejor_pick['cuota_real']:.2f}. "
+            "Existe respaldo estadístico suficiente para gestionar capital con cautela mediante cobertura de riesgo."
+        )
+    elif b7_winner is not None:
+        # Regla de consistencia Sección 5: si Bloque 7 sella un pick, Bloque 6 debe ser al menos CALIDAD B · LA MENOS MALA
+        calidad = "CALIDAD B"
+        etiqueta_b6 = "CALIDAD B · LA MENOS MALA"
+        mejor_pick = b7_winner
+        razon = (
+            f"Se respalda una cobertura conservadora en {b7_winner['mercado']} a cuota {b7_winner['cuota_real']:.2f} "
+            "aprobada por el filtro de escalera. El partido se califica como Calidad B para evitar contradicciones "
+            "entre la evaluación global y la selección de cobertura."
         )
     else:
         calidad = "SIN PICK"
         etiqueta_b6 = "SIN PICK"
         if delta_p_max > 12.0 and L != "CONFIRMADAS":
-            razon = f"C3: Incongruencia Grave (ΔP_max {delta_p_max:.1f}% > 12%) con alineaciones {L}."
+            razon = (
+                "Existe una discrepancia pronunciada entre el análisis de SofaScore PRO y la valoración de las cuotas "
+                "mientras las alineaciones aún no están confirmadas. Se sugiere esperar al once titular oficial."
+            )
         elif mejor_pick is None:
-            razon = "Sin mercados elegibles (cuota ≥ 1.10) tras la Compuerta 1."
+            razon = (
+                "No se encontraron mercados principales elegibles con cuota igual o superior a 1.10 tras depurar "
+                "los márgenes del encuentro. Se recomienda pasar de este partido."
+            )
         else:
             razon = (
-                f"Ningún mercado alcanza el umbral de CALIDAD B (mejor: {mejor_pick['mercado']} "
-                f"EV {mejor_pick['ev_pct']:+.2f}%, Score {mejor_pick['score']:.1f}/100)."
+                f"Ningún mercado alcanza el mínimo de consistencia requerido para operar con seguridad. "
+                f"La opción más cercana ({mejor_pick['mercado']} a cuota {mejor_pick['cuota_real']:.2f}) no compensa "
+                "el margen actual ni la dispersión proyectada."
             )
 
     best_score = float(mejor_pick["score"]) if mejor_pick else 0.0
+    lineup_desc = (
+        "confirmadas en acta oficial"
+        if L == "CONFIRMADAS"
+        else ("proyectadas por SofaScore PRO" if L == "POSIBLES" else "aún no disponibles")
+    )
     justificacion_logica = (
-        f"Convergencia IA-Cuota ΔP_max={delta_p_max:.1f}% ({nivel_coherencia}) con Overround "
-        f"{ov_1x2*100:.2f}%. Alineaciones {L}; Score {best_score:.1f}/100."
+        f"La lectura conjunta muestra {nivel_coherencia.lower()} entre el modelo predictivo de SofaScore PRO "
+        f"y las cuotas de referencia del encuentro. Con alineaciones {lineup_desc} y margen del mercado principal "
+        f"en {ov_1x2*100:.1f}%, la consistencia global se ubica en {best_score:.0f} puntos sobre 100."
     )
     motor_6_compuertas = {
-        "version": "2.1.0",
+        "version": "2.2.0",
         "c1_integridad_ok": c1_ok,
         "overround_1x2": round(imp_1x2, 4),
         "mercados_purgados": mercados_purgados,
@@ -616,87 +748,118 @@ def auditar_partido(m: MatchInput) -> Dict[str, Any]:
     ref_year = _extract_year(m.fecha_hora) or dt.date.today().year
     h2h_filtered, h2h_discarded = _filter_h2h([h.model_dump() for h in m.contexto.h2h], ref_year)
 
-    # C6 — Selección independiente de Bloques 7 y 8
-    operable = c1_ok and fuente_valida and not alerta_ia
-    b7_winner: Optional[Dict[str, Any]] = None
-    b8_winner: Optional[Dict[str, Any]] = None
-    b8_heredado = False
-    b8_pool: List[Dict[str, Any]] = []
-    if operable:
-        b7_pool = [
-            r for r in comparativa_rows
-            if not r["descalificado"]
-            and r["cuota_real"] >= 1.10
-            and delta_p_max <= 12.0
-            and r["delta_p"] <= 12.0
-            and (
-                r["key"] in B7_LOW_VARIANCE_KEYS
-                or (r["key"] in ("1", "X", "2") and r["p_est"] >= 70.0)
-            )
-        ]
-        if b7_pool:
-            b7_winner = sorted(
-                b7_pool,
-                key=lambda r: (-r["p_est"], -r["score"], r["delta_p"], B7_PRECEDENCE.get(r["key"], 9)),
-            )[0]
-        b8_pool = sorted(
-            [
-                r for r in comparativa_rows
-                if not r["descalificado"]
-                and r["cuota_real"] >= 1.30
-                and r["score"] >= 60.0
-                and r["ev_pct"] >= 0.0
-            ],
-            key=lambda r: (-r["ira"], -r["p_est"], B8_LIQUIDITY.get(r["key"], 9)),
-        )
-        if b8_pool:
-            b8_winner = b8_pool[0]
-        elif b7_winner is not None and b7_winner["ev_pct"] >= 0.0:
-            b8_winner = b7_winner
-            b8_heredado = True
-
-    # Bloque 7 — Escalera / Combinada
+    # Bloque 7 — Escalera (redacción ejecutiva sin fórmulas crudas)
     if b7_winner:
         cuota_mp: Optional[float] = b7_winner["cuota_real"]
-        pick_b7 = f"{b7_winner['mercado']} @ {b7_winner['cuota_real']:.2f} (P_est: {b7_winner['p_est']:.1f}%)"
+        pick_b7 = f"{b7_winner['mercado']} — Cuota: {b7_winner['cuota_real']:.2f}"
         if bb_info["activo"] and bb_info["veto"]:
-            b7_decision = f"NO SELLAR BB (VETO) — Alternativa simple: {pick_b7}"
+            b7_decision = f"NO SELLAR COMBINADA (VETO) — Alternativa simple: {pick_b7}"
             cumplio_reglas = "NO"
-        elif 1.25 <= float(cuota_mp) <= 1.60:
-            b7_decision = f"SELLAR SIMPLE — {pick_b7}"
-            cumplio_reglas = "SÍ"
-        elif float(cuota_mp) < 1.25:
-            b7_decision = f"SELLAR EN COMBINADA — {pick_b7}"
-            cumplio_reglas = "SÍ"
+            b7_motivo = (
+                "La combinada creada presenta un recorte de cuota excesivo respecto al producto teórico. "
+                f"Se sugiere mantener únicamente la selección simple {b7_winner['mercado']} a cuota {b7_winner['cuota_real']:.2f}, "
+                "que sí respeta la estructura conservadora de la escalera."
+            )
         else:
-            b7_decision = f"SELLAR — {pick_b7}"
+            tipo_esc = "SELLAR SIMPLE" if 1.25 <= float(cuota_mp) <= 1.60 else "SELLAR EN COMBINADA"
+            b7_decision = f"{tipo_esc} — {pick_b7}"
             cumplio_reglas = "SÍ"
+            alt_b7 = next((r for r in comparativa_rows if r["key"] != b7_winner["key"] and r["key"] in ("Under_2.5", "Over_2.5", "1", "2")), None)
+            alt_txt = (
+                f"Supera a la alternativa directa ({alt_b7['mercado']} a cuota {alt_b7['cuota_real']:.2f}), "
+                "que ofrece una dispersión de riesgo mayor frente al objetivo de resguardo."
+                if alt_b7
+                else "Presenta menor varianza que los mercados directos de resultado y mayor solidez defensiva."
+            )
+            b7_motivo = (
+                f"La cuota {b7_winner['cuota_real']:.2f} se encuentra dentro del rango unitario autorizado (1.10 a 1.60) "
+                f"y proyecta un respaldo combinado del {b7_winner['p_est']:.1f}%. {alt_txt}"
+            )
     else:
         cuota_mp = None
         pick_b7 = "REAUDITAR" if not c1_ok else "SIN SELECCIÓN ELEGIBLE"
         b7_decision = "REAUDITAR" if not c1_ok else "NO SELLAR"
         cumplio_reglas = "N/A"
+        b7_motivo = (
+            "Se requiere una nueva lectura de cuotas en SofaScore PRO antes de evaluar la escalera."
+            if not c1_ok
+            else "Ningún mercado de baja varianza cumple simultáneamente el rango de 1.10 a 1.60 y la convergencia requerida."
+        )
 
-    # Bloque 8 — Opción Libre / Superlibre
+    # Bloque 8 — Superlibre (redacción ejecutiva + contingencia Alternativa Secundaria)
     secondary_pick = next((r for r in b8_pool if b8_winner is None or r["key"] != b8_winner["key"]), None)
     if b8_winner:
-        pick_b8 = (
-            f"{b8_winner['mercado']} @ {b8_winner['cuota_real']:.2f} "
-            f"(EV: {b8_winner['ev_pct']:+.1f}% | IRA: {b8_winner['ira']:.2f})"
-        )
-        b8_decision = f"SELLAR — {pick_b8}"
-        b8_motivo = (
-            "Sin mercado ≥ 1.30 con Score ≥ 60 y EV ≥ 0%; se hereda la selección del Bloque 7 (EV ≥ 0%)."
-            if b8_heredado
-            else f"Mayor IRA = EV × (Score/100) entre mercados ≥ 1.30 con Score ≥ 60 y EV ≥ 0% (Score {b8_winner['score']:.1f})."
-        )
+        top_sc = poisson_glob.get("top_scores") or []
+        sc_txt = " o ".join(s["marcador"] for s in top_sc[:2]) if top_sc else "marcadores cerrados"
+        if b8_alternativa_secundaria:
+            pick_b8 = f"{b8_winner['mercado']} (Alternativa Secundaria · Riesgo Moderado) — Cuota: {b8_winner['cuota_real']:.2f}"
+            b8_decision = f"SELLAR — {pick_b8}"
+            b8_motivo = (
+                f"Ningún mercado arrojó ventaja positiva neta, por lo que se rescata la opción de mayor consistencia "
+                f"con resguardo moderado ({b8_winner['mercado']} a cuota {b8_winner['cuota_real']:.2f}). "
+                f"La tendencia de goles y la distribución proyectada apuntan con mayor frecuencia a {sc_txt}."
+            )
+        else:
+            pick_b8 = f"{b8_winner['mercado']} — Cuota: {b8_winner['cuota_real']:.2f}"
+            b8_decision = f"SELLAR — {pick_b8}"
+            b8_motivo = (
+                f"{b8_winner['mercado']} lidera el análisis libre por su equilibrio entre rendimiento esperado y solidez "
+                f"estadística (probabilidad combinada del {b8_winner['p_est']:.1f}%). "
+                f"El contexto competitivo y los marcadores más frecuentes ({sc_txt}) respaldan esta colocación sin techo de cuota."
+            )
     else:
         pick_b8 = "SIN VALOR OPERATIVO"
         b8_decision = "REAUDITAR" if not c1_ok else "SIN VALOR OPERATIVO"
         b8_motivo = (
-            "Compuerta 1 fallida: cuotas inválidas, requiere re-extracción."
+            "Las cuotas base no pasaron el control de integridad; se requiere re-auditar el encuentro."
             if not c1_ok
-            else "Ningún mercado ≥ 1.30 cumple Score ≥ 60 y EV ≥ 0%, y el Bloque 7 no tiene EV ≥ 0%."
+            else "Ninguna opción disponible alcanza el umbral mínimo de ventaja ni la cota de contingencia de riesgo moderado. "
+                 "Conviene reservar el capital para un partido con mayor claridad estadística."
+        )
+
+    # Redacción humana de Bloque 6 (La buena, La menos mala, Dinero real)
+    home_lbl = m.equipo_local or m.partido.split(" vs")[0].strip()
+    away_lbl = m.equipo_visita or (m.partido.split(" vs")[1].lstrip(". ").strip() if " vs" in m.partido else "Visita")
+    if mejor_pick and calidad == "CALIDAD A":
+        b6_la_buena = (
+            f"{mejor_pick['mercado']} a cuota {mejor_pick['cuota_real']:.2f}. "
+            f"La probabilidad proyectada por el modelo combinado alcanza un {mejor_pick['p_est']:.1f}%, "
+            f"superando la valoración implícita del mercado con un margen favorable de {mejor_pick['ev_pct']:+.1f}%."
+        )
+    elif mejor_pick and b7_winner and b7_winner["key"] != mejor_pick["key"]:
+        b6_la_buena = (
+            f"{b7_winner['mercado']} a cuota {b7_winner['cuota_real']:.2f}. "
+            f"Probabilidad combinada del {b7_winner['p_est']:.1f}% con respaldo consistente en el rendimiento "
+            f"reciente de {home_lbl} frente a {away_lbl}."
+        )
+    else:
+        b6_la_buena = (
+            "Sin selección principal de Calidad A en esta jornada. "
+            "Los precios actuales no ofrecen un margen neto suficiente para una entrada directa sin concesiones."
+        )
+
+    b6_la_menos_mala = (
+        f"{b7_winner['mercado']} a cuota {b7_winner['cuota_real']:.2f}. "
+        f"Alternativa conservadora de resguardo de capital respaldada por una probabilidad estimada del "
+        f"{b7_winner['p_est']:.1f}% para encuentros de esta densidad táctica."
+        if b7_winner
+        else (bb_info["detalle"] if bb_info["activo"] else "No se identifica una cobertura de escalera que justifique arriesgar capital en este encuentro.")
+    )
+
+    if calidad == "CALIDAD A" and mejor_pick:
+        dinero_real = (
+            f"Conviene priorizar la entrada simple en {mejor_pick['mercado']} a cuota {mejor_pick['cuota_real']:.2f}, "
+            "evitando forzar combinadas que recorten el valor neto obtenido en la lectura pre-partido."
+        )
+    elif b7_winner:
+        dinero_real = (
+            f"La ventaja práctica se consolida protegiendo el capital mediante {b7_winner['mercado']} "
+            f"a cuota {b7_winner['cuota_real']:.2f}. Evita la exposición innecesaria a resultados secos frente a un rival competitivo."
+        )
+    else:
+        dinero_real = (
+            "La recomendación prudente para dinero real es pasar de este encuentro y esperar confirmaciones oficiales "
+            "o una mejor oportunidad en la cartelera."
         )
 
     # Available picks for Nivel 1 selector
@@ -754,8 +917,8 @@ def auditar_partido(m: MatchInput) -> Dict[str, Any]:
         "bloque_2_contexto": {
             "titulo": "Bloque 2 — Contexto Deportivo (Filtro de Veto)",
             "tabla": [t.model_dump() for t in m.contexto.tabla],
-            "racha_local": m.contexto.racha_local.model_dump(),
-            "racha_visita": m.contexto.racha_visita.model_dump(),
+            "racha_local": {**m.contexto.racha_local.model_dump(), "ultimos_10": sanitizar_racha(m.contexto.racha_local.ultimos_10)},
+            "racha_visita": {**m.contexto.racha_visita.model_dump(), "ultimos_10": sanitizar_racha(m.contexto.racha_visita.ultimos_10)},
             "h2h": h2h_filtered,
             "h2h_descartados_5y": h2h_discarded,
             "bajas_clave": [b.model_dump() for b in m.contexto.bajas_clave],
@@ -804,18 +967,9 @@ def auditar_partido(m: MatchInput) -> Dict[str, Any]:
         },
         "bloque_6_veredicto": {
             "titulo": "Bloque 6 — Veredicto Final (Consolidado)",
-            "la_buena": (
-                f"{mejor_pick['mercado']} @ {mejor_pick['cuota_real']:.2f} "
-                f"(EV {mejor_pick['ev_pct']:+.2f}%, Score {mejor_pick['score']:.1f}/100, P_est {mejor_pick['p_est']:.1f}%)"
-                if mejor_pick and calidad == "CALIDAD A"
-                else "Sin pick CALIDAD A · LA BUENA."
-            ),
-            "la_menos_mala": (
-                f"{mejor_pick['mercado']} @ {mejor_pick['cuota_real']:.2f} "
-                f"(EV {mejor_pick['ev_pct']:+.2f}%, Score {mejor_pick['score']:.1f}/100 — concesión controlada)"
-                if mejor_pick and calidad == "CALIDAD B"
-                else (bb_info["detalle"] if bb_info["activo"] else "No se requiere concesión (LA MENOS MALA).")
-            ),
+            "la_buena": b6_la_buena,
+            "la_menos_mala": b6_la_menos_mala,
+            "dinero_real": dinero_real,
             "etiqueta_bloque_6": etiqueta_b6,
             "justificacion_logica": justificacion_logica,
             "motor_6_compuertas": motor_6_compuertas,
@@ -832,13 +986,15 @@ def auditar_partido(m: MatchInput) -> Dict[str, Any]:
             ),
         },
         "bloque_7_escalera": {
-            "titulo": "Bloque 7 — Criterio de Firma (Escalera / Prueba 7 días)",
+            "titulo": "Bloque 7 — Escalera (Piso 1.10 · Tope 1.60 unitaria)",
             "piso_cuota": 1.10,
-            "rango_combinado": "1.25 – 1.60",
+            "techo_cuota_unitaria": 1.60,
+            "rango_combinado": "Sin límite en combinadas",
             "max_selecciones": 2,
             "max_bet_builders": 1,
             "decision": b7_decision,
             "pick_b7": pick_b7,
+            "motivo_tecnico": b7_motivo,
             "seleccion": (
                 {"label": f"{b7_winner['mercado']} @ {b7_winner['cuota_real']:.2f}", "cuota": b7_winner["cuota_real"], "key": b7_winner["key"]}
                 if b7_winner
@@ -849,11 +1005,12 @@ def auditar_partido(m: MatchInput) -> Dict[str, Any]:
             "cumplio_reglas_excel": cumplio_reglas,
         },
         "bloque_8_superlibre": {
-            "titulo": "Bloque 8 — Criterio Superlibre (Sin Reglas ni Escalera)",
+            "titulo": "Bloque 8 — Superlibre (Cuota Totalmente Libre)",
             "decision": b8_decision,
             "pick_b8": pick_b8,
             "ira": b8_winner["ira"] if b8_winner else None,
             "heredado_bloque_7": b8_heredado,
+            "es_alternativa_secundaria": b8_alternativa_secundaria,
             "seleccion": (
                 {"label": f"{b8_winner['mercado']} @ {b8_winner['cuota_real']:.2f}", "cuota": b8_winner["cuota_real"], "key": b8_winner["key"]}
                 if b8_winner

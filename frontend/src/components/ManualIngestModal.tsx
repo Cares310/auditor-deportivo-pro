@@ -14,7 +14,7 @@ const DEFAULT_FORM = (date: string) => ({
   liga: 'LaLiga',
   league_tag: 'ESP-L1',
   fecha_hora: `${date}T15:00:00`,
-  fuente: 'Triunfobet',
+  fuente: 'SofaScore PRO',
   prob1: '0.46',
   probX: '0.26',
   prob2: '0.28',
@@ -154,7 +154,7 @@ export const ManualIngestModal: React.FC<ManualIngestModalProps> = ({
           <div>
             <h3 className="text-sm font-bold text-white">Nueva Auditoría (Capturas / Manual / JSON)</h3>
             <p className="text-[11px] text-slate-400">
-              Ingesta híbrida PDF 1: 3 capturas (2 SofaScore Pro + 1 TriunfoBet) o entrada estructurada.
+              Entrada manual o JSON estructurado con datos de SofaScore PRO.
             </p>
           </div>
           <button onClick={onClose} className="p-1.5 rounded-lg hover:bg-[#1B2232] text-slate-400 cursor-pointer">
@@ -217,7 +217,7 @@ export const ManualIngestModal: React.FC<ManualIngestModalProps> = ({
               </div>
 
               <div className="pt-2 border-t border-[#242D42]">
-                <div className="text-[11px] font-bold text-emerald-300 mb-2">Cuotas Reales TriunfoBet</div>
+                <div className="text-[11px] font-bold text-emerald-300 mb-2">Cuotas de Referencia SofaScore PRO</div>
                 <div className="grid grid-cols-2 sm:grid-cols-5 gap-2.5">
                   {field('Cuota 1', 'c1')}
                   {field('Cuota X', 'cX')}
@@ -264,7 +264,7 @@ export const ManualIngestModal: React.FC<ManualIngestModalProps> = ({
                   Arrastra o selecciona hasta 3 capturas (PNG/JPG)
                 </span>
                 <span className="text-[11px] text-slate-500 mt-1">
-                  2 de Análisis IA SofaScore Pro + 1 de cuotas reales TriunfoBet
+                  Capturas de Análisis IA, Cuotas y Alineaciones de SofaScore PRO
                 </span>
                 <input
                   type="file"

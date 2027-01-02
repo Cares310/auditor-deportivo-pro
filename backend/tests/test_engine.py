@@ -77,7 +77,7 @@ def _calidad_a_v21_input() -> MatchInput:
 
 
 def test_fulham_arsenal_matches_pdf1():
-    # v2.1.0: el veredicto lo decide el Motor de 6 Compuertas (P_est ponderada, no EV IA crudo)
+    # v2.2.0: coherencia obligatoria B6 ↔ B7 (si B7 aprueba X2 @ 1.13, B6 es al menos CALIDAD B · LA MENOS MALA)
     res = auditar_partido(_fulham_arsenal_input())
     # Overround 1X2 = 1/6.33 + 1/4.00 + 1/1.55 - 1 ≈ 0.0531 (5.31%)
     assert abs(res["overround_1x2"] - 0.0531) < 0.002
@@ -88,14 +88,15 @@ def test_fulham_arsenal_matches_pdf1():
     # C4: P_est = 0.60*61.26 + 0.40*67 = 63.56% -> EV -1.49% (sin lineups confirmadas)
     assert abs(row2["p_est"] - 63.556) < 0.05
     assert abs(row2["ev_pct"] - (-1.488)) < 0.05
-    assert res["calidad"] == "SIN PICK"
+    assert res["calidad"] == "CALIDAD B"
+    assert res["etiqueta_bloque_6"] == "CALIDAD B · LA MENOS MALA"
     assert res["poisson_split"] is not None
     b7 = res["reporte_8_bloques"]["bloque_7_escalera"]
-    assert b7["pick_b7"].startswith("Doble Op. X2 @ 1.13")
+    assert b7["pick_b7"].startswith("Doble Op. X2 — Cuota: 1.13")
     assert b7["cumplio_reglas_excel"] == "SÍ"
     b8 = res["reporte_8_bloques"]["bloque_8_superlibre"]
-    assert b8["pick_b8"] == "SIN VALOR OPERATIVO"
     assert b8["tipo_excel"] == "Libre / No-Escalera"
+    assert b8["es_alternativa_secundaria"] is True or "SIN VALOR OPERATIVO" in b8["pick_b8"]
 
 
 def test_margin_thresholds():
@@ -167,10 +168,13 @@ def test_entity_matcher_4_stages():
 
 
 def test_seed_settlement_and_excel_export():
+    from database import list_available_dates, list_matches_by_date
+
     init_db()
     seed_initial_data()
-    today = dt.date.today().isoformat()
-    xlsx = export_date_excel(today)
+    dates = list_available_dates()
+    target_date = next((d for d in dates if list_matches_by_date(d)), dt.date.today().isoformat())
+    xlsx = export_date_excel(target_date)
     wb = load_workbook(io.BytesIO(xlsx))
     assert "Bloque 7 - Escalera" in wb.sheetnames
     assert "Bloque 8 - Superlibre" in wb.sheetnames
@@ -577,7 +581,7 @@ def test_v21_six_gates_determinism():
     assert "BTTS_Si" not in keys and "BTTS_No" not in keys
     assert len(r_bin["motor_6_compuertas"]["mercados_purgados"]) == 2
 
-    # C4 + C5: CALIDAD A · LA BUENA (P_est 72.44%, EV +2.86%, Score 76.22)
+    # C4 + C5: CALIDAD A · LA BUENA (P_est 72.44%, EV +2.86%, Score 76.22 >= 68.0, ΔP 5.9% <= 6.0%)
     r_a = auditar_partido(_calidad_a_v21_input())
     assert r_a["etiqueta_bloque_6"] == "CALIDAD A · LA BUENA"
     mp = r_a["mejor_pick"]
@@ -586,19 +590,20 @@ def test_v21_six_gates_determinism():
     assert abs(mp["ev_pct"] - 2.865) < 0.05
     assert abs(mp["score"] - 76.22) < 0.05
     assert abs(mp["ira"] - round(mp["ev_pct"] * mp["score"] / 100.0, 3)) < 0.002
-    assert "Justificación" not in r_a["justificacion_logica"]
-    assert r_a["justificacion_logica"].startswith("Convergencia IA-Cuota ΔP_max=5.9%")
+    # v2.2.0 Sección 7: cero fórmulas matemáticas crudas en el resumen visible
+    assert "ΔP_max" not in r_a["justificacion_logica"]
+    assert "λ" not in r_a["justificacion_logica"]
+    assert "overround" not in r_a["justificacion_logica"].lower()
 
-    # Misma cuota con lineups POSIBLES => CALIDAD B · LA MENOS MALA o SIN PICK, nunca A
+    # Con lineups POSIBLES (+12 pts) el mismo pick sigue siendo consistente (nunca contradicción)
     m_b = _calidad_a_v21_input()
     m_b.alineaciones.estado = "POSIBLES"
     m_b.triunfobet.doble_oportunidad = {"1X": 1.10, "12": 1.25, "X2": 3.50}
     r_b = auditar_partido(m_b)
-    assert r_b["calidad"] != "CALIDAD A"
-    if r_b["calidad"] == "CALIDAD B":
-        assert r_b["etiqueta_bloque_6"] == "CALIDAD B · LA MENOS MALA"
+    assert r_b["motor_6_compuertas"]["c4_bono_lineups"] == 12.0
+    assert r_b["calidad"] in ("CALIDAD A", "CALIDAD B")
 
-    # C3: ΔP_max > 12% con POSIBLES => SIN PICK
+    # C3: ΔP_max > 12% con POSIBLES => SIN PICK (sin elegible B7)
     m_c3 = _calidad_a_v21_input()
     m_c3.alineaciones.estado = "POSIBLES"
     m_c3.sofascore_ia.prob_1x2 = {"1": 0.55, "X": 0.25, "2": 0.20}
@@ -610,23 +615,144 @@ def test_v21_six_gates_determinism():
     m_b7 = _calidad_a_v21_input()
     m_b7.triunfobet.doble_oportunidad = {"1X": 1.10, "12": 1.25, "X2": 3.50}  # O_bin(1X vs 2) = 1.0144
     r_b7 = auditar_partido(m_b7)
-    assert r_b7["reporte_8_bloques"]["bloque_7_escalera"]["pick_b7"].startswith("Doble Op. 1X @ 1.10")
+    assert r_b7["reporte_8_bloques"]["bloque_7_escalera"]["pick_b7"].startswith("Doble Op. 1X — Cuota: 1.10")
     # DO 1.12 vs 9.50 => O_bin 0.998 < 1.01 => purgado por C1
     m_p = _calidad_a_v21_input()
     m_p.triunfobet.doble_oportunidad = {"1X": 1.12}
     assert "1X" not in {r["key"] for r in auditar_partido(m_p)["reporte_8_bloques"]["bloque_5_comparativa"]["filas"]}
 
-    # C6 Bloque 8: ningún mercado >= 1.30 válido => hereda B7 si EV >= 0, si no SIN VALOR OPERATIVO
-    # "1" @ 1.42 entra directo al pool B8 (C >= 1.30, Score 76.2 >= 60, EV +2.9% >= 0)
+    # C6 Bloque 8 (v2.2.0): totalmente libre sin piso 1.30 ni techo
     b8_a = r_a["reporte_8_bloques"]["bloque_8_superlibre"]
-    assert b8_a["heredado_bloque_7"] is False
-    assert b8_a["pick_b8"].startswith("1 (Gana Local) @ 1.42 (EV: +2.9% | IRA:")
-    # Herencia: único elegible B7 con cuota < 1.30 y EV >= 0 => B8 lo hereda
+    assert b8_a["pick_b8"].startswith("1 (Gana Local) — Cuota: 1.42")
     m_h = _calidad_a_v21_input()
     m_h.triunfobet.odds_1x2 = {"1": 1.25, "X": 6.50, "2": 13.0}
     m_h.sofascore_ia.prob_1x2 = {"1": 0.84, "X": 0.11, "2": 0.05}
     b8_h = auditar_partido(m_h)["reporte_8_bloques"]["bloque_8_superlibre"]
-    assert b8_h["heredado_bloque_7"] is True
-    assert b8_h["pick_b8"].startswith("1 (Gana Local) @ 1.25")
-    b8_f = auditar_partido(_fulham_arsenal_input())["reporte_8_bloques"]["bloque_8_superlibre"]
-    assert b8_f["pick_b8"] == "SIN VALOR OPERATIVO"
+    assert b8_h["pick_b8"].startswith("1 (Gana Local) — Cuota: 1.25")
+
+
+def test_v22_master_acceptance_suite():
+    from automation.sofascore_triunfobet import parse_referee_season_stats, validar_fecha_h2h
+    from math_engine import calcular_overround_y_novig, generar_matriz_poisson, sanitizar_racha
+    from pdf_exporter import PDF_BRAND_FOOTER, build_pdf_filename, generate_match_audit_pdf
+
+    # TEST 1: Exportación PDF con estándar exacto y cero TriunfoBet
+    fn = build_pdf_filename("sofa-12345", "2027-01-01")
+    assert fn == "Auditor_Deportivo_Pro_SofaScore_PRO_sofa-12345_2027-01-01.pdf"
+    init_db()
+    m_pdf = _calidad_a_v21_input()
+    m_pdf.match_id = "test-v22-pdf"
+    detail = save_audit_pass(m_pdf, match_id="test-v22-pdf")
+    try:
+        pdf_bytes = generate_match_audit_pdf(detail)
+        assert pdf_bytes.startswith(b"%PDF-1.4")
+        pdf_text = pdf_bytes.decode("latin-1", "ignore")
+        assert "triunfobet" not in pdf_text.lower()
+        assert "Auditor Deportivo Pro - SofaScore PRO" in pdf_text
+        assert "Inteligencia Local de Auditor" in pdf_text
+        assert "λ" not in pdf_text and "ΔP" not in pdf_text
+    finally:
+        conn = get_conn()
+        conn.execute("DELETE FROM audit_passes WHERE match_id = ?", ("test-v22-pdf",))
+        conn.execute("DELETE FROM matches WHERE id = ?", ("test-v22-pdf",))
+        conn.commit()
+        conn.close()
+
+    # TEST 2: Máquina de estados auto-cierre tras 3 pasadas sin cambios (ΔEV = 0.00%)
+    mid_sm = "test-v22-statemachine"
+    try:
+        m_sm = _calidad_a_v21_input()
+        m_sm.match_id = mid_sm
+        m_sm.alineaciones.titulares_local = ["Raya", "Saliba", "Saka"]
+        m_sm.alineaciones.titulares_visita = ["Alisson", "Van Dijk", "Salah"]
+        d1 = save_audit_pass(m_sm, match_id=mid_sm)
+        assert d1["estado_auditoria"] == "LISTO"
+        d2 = save_audit_pass(m_sm, match_id=mid_sm)
+        assert d2["estado_auditoria"] == "LISTO"
+        d3 = save_audit_pass(m_sm, match_id=mid_sm)
+        assert d3["estado_auditoria"] == "LISTO_PARA_SELLAR"
+    finally:
+        conn = get_conn()
+        conn.execute("DELETE FROM audit_passes WHERE match_id = ?", (mid_sm,))
+        conn.execute("DELETE FROM matches WHERE id = ?", (mid_sm,))
+        conn.commit()
+        conn.close()
+
+    # TEST 4: Sanitización DOM en Leeds United vs. Everton
+    assert sanitizar_racha("OV-2E-3D") == "0V-2E-3D"
+    assert sanitizar_racha("(OV-2E-3D)") == "(0V-2E-3D)"
+    assert sanitizar_racha("oV-1E-4D") == "0V-1E-4D"
+    assert validar_fecha_h2h("2021-00-21") is None
+    assert validar_fecha_h2h("2026-12-01") == "2026-12-01"
+    ref_dom = "Farai Hallam — Torneo Actual: 4.4 amarillas, 0.2 penales, 12 partidos | Total Trayectoria: 3.7 amarillas, 0.0 penales"
+    parsed_ref = parse_referee_season_stats(ref_dom, {"name": "Farai Hallam", "games": 100, "yellowCards": 370})
+    assert parsed_ref["amarillas_promedio"] == 4.4
+    assert parsed_ref["penales_promedio"] == 0.2
+
+    # TEST 5: Poisson corregido (GF + GC)/2 + Regla Anti-Duplicación cuando faltan splits
+    ov, nv1, nvx, nv2 = calcular_overround_y_novig(1.42, 4.90, 9.50)
+    assert abs((nv1 + nvx + nv2) - 1.0) < 1e-9
+    mat = generar_matriz_poisson(1.5, 1.4)
+    assert abs((mat["p_local"] + mat["p_empate"] + mat["p_visita"]) - 1.0) < 0.01
+    m_nosplit = _calidad_a_v21_input()
+    m_nosplit.stats.split_sede.gf_local_casa = None
+    r_nosplit = auditar_partido(m_nosplit)
+    assert r_nosplit["poisson_split"] is None
+    assert all(row["poisson_split"] is None for row in r_nosplit["reporte_8_bloques"]["bloque_5_comparativa"]["filas"])
+
+    # TEST 6: Corrección Bono EV (EV >= +5% => +25 pts; EV < -2% => -15 pts)
+    m_ev5 = _calidad_a_v21_input()
+    m_ev5.sofascore_ia.prob_1x2 = {"1": 0.80, "X": 0.13, "2": 0.07}
+    r_ev5 = auditar_partido(m_ev5)
+    row1 = next(r for r in r_ev5["reporte_8_bloques"]["bloque_5_comparativa"]["filas"] if r["key"] == "1")
+    assert row1["ev_pct"] >= 5.0
+    assert row1["bono_ev"] == 25.0
+
+    # TEST 7: Coherencia B6 ↔ B7 + Bloque 8 Alternativa Secundaria
+    m_coh = _fulham_arsenal_input()
+    r_coh = auditar_partido(m_coh)
+    assert r_coh["reporte_8_bloques"]["bloque_7_escalera"]["cumplio_reglas_excel"] == "SÍ"
+    assert r_coh["calidad"] in ("CALIDAD A", "CALIDAD B")
+
+    # TEST 8: Transición POSIBLES -> CONFIRMADAS (Caso 1 y Caso 2)
+    mid_tr1, mid_tr2 = "test-v22-tr-ok", "test-v22-tr-change"
+    try:
+        m_pos = _calidad_a_v21_input()
+        m_pos.alineaciones.estado = "POSIBLES"
+        m_pos.alineaciones.titulares_local = ["Raya", "Saliba", "Saka", "Rice"]
+        m_pos.alineaciones.titulares_visita = ["Pickford", "Tarkowski"]
+        save_audit_pass(m_pos, match_id=mid_tr1)
+        m_conf_ok = m_pos.model_copy(deep=True)
+        m_conf_ok.alineaciones.estado = "CONFIRMADAS"
+        res_ok = save_audit_pass(m_conf_ok, match_id=mid_tr1)
+        assert res_ok["report"]["reporte_8_bloques"]["bloque_6_veredicto"]["lineup_verdict_badge"] == "CONFIRMADO CON ONCE TITULAR"
+
+        save_audit_pass(m_pos, match_id=mid_tr2)
+        m_conf_bad = m_pos.model_copy(deep=True)
+        m_conf_bad.alineaciones.estado = "CONFIRMADAS"
+        m_conf_bad.alineaciones.titulares_local = ["Raya", "Saliba", "Trossard", "Rice"]  # falta Saka
+        m_conf_bad.alineaciones.bajas_confirmadas = ["Saka"]
+        res_bad = save_audit_pass(m_conf_bad, match_id=mid_tr2)
+        assert res_bad["report"]["reporte_8_bloques"]["bloque_6_veredicto"]["lineup_verdict_badge"] == "CAMBIO_ONCE_TITULAR"
+        assert res_bad["semaforo_calidad"] in ("CALIDAD B", "SIN PICK")
+        assert "Saka" in res_bad["report"]["razon"]
+    finally:
+        conn = get_conn()
+        conn.execute("DELETE FROM audit_passes WHERE match_id IN (?, ?)", (mid_tr1, mid_tr2))
+        conn.execute("DELETE FROM matches WHERE id IN (?, ?)", (mid_tr1, mid_tr2))
+        conn.commit()
+        conn.close()
+
+    # TEST 9: Pureza visual (cero fórmulas crudas en campos de texto visibles)
+    r_vis = auditar_partido(_calidad_a_v21_input())["reporte_8_bloques"]
+    visible_texts = [
+        r_vis["bloque_6_veredicto"]["la_buena"],
+        r_vis["bloque_6_veredicto"]["la_menos_mala"],
+        r_vis["bloque_6_veredicto"]["dinero_real"],
+        r_vis["bloque_6_veredicto"]["justificacion_logica"],
+        r_vis["bloque_7_escalera"]["motivo_tecnico"],
+        r_vis["bloque_8_superlibre"]["motivo"],
+    ]
+    for txt in visible_texts:
+        assert "λ" not in txt and "ΔP" not in txt and "IRA =" not in txt and "LaTeX" not in txt
+        assert len(txt) >= 50

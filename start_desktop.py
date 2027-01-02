@@ -84,7 +84,7 @@ def main() -> None:
     url = f"http://{HOST}:{port}"
 
     print("=" * 60)
-    print("  Auditor Deportivo Pro — SofaScore IA + TriunfoBet")
+    print("  Auditor Deportivo Pro — SofaScore PRO")
     print("=" * 60)
     print(f"  URL local : {url}")
     print(f"  Datos     : {ROOT / ('datos_auditor' if FROZEN else 'backend/data')}")

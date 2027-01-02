@@ -40,6 +40,7 @@ from database import (
     update_match_odds,
 )
 from excel_exporter import export_date_excel
+from pdf_exporter import build_pdf_filename, generate_match_audit_pdf
 from live_data import LEAGUE_CATALOG, fetch_agenda_live, refresh_live_scores_for_date
 from media_resolver import backfill_players_and_logos, fetch_proxied_image
 from matcher import delete_alias, load_aliases, save_alias
@@ -71,7 +72,7 @@ async def lifespan(_: FastAPI):
 app = FastAPI(
     title="Auditor Deportivo Pro API",
     version=APP_VERSION,
-    description="Motor determinista de auditoría y análisis deportivo (SofaScore Pro IA + TriunfoBet).",
+    description="Motor determinista local de auditoría y análisis deportivo (100% SofaScore PRO).",
     lifespan=lifespan,
 )
 
@@ -314,7 +315,7 @@ async def audit_all_action(payload: BatchAuditRequest) -> Dict[str, Any]:
         if m["estado_partido"] in ("EN VIVO", "FINALIZADO"):
             skipped += 1
             continue
-        if not payload.force_reaudit and m["estado_auditoria"] == "LISTO":
+        if not payload.force_reaudit and m["estado_auditoria"] in ("LISTO", "LISTO_PARA_SELLAR"):
             skipped += 1
             continue
         targets.append(m["id"])
@@ -468,6 +469,20 @@ def history_balance(date: Optional[str] = Query(default=None)) -> Dict[str, Any]
     return get_history_balance(target)
 
 
+@app.get("/api/matches/{match_id}/export-pdf")
+def export_match_pdf(match_id: str) -> Response:
+    detail = get_match_detail(match_id)
+    if not detail:
+        raise HTTPException(status_code=404, detail="Partido no encontrado.")
+    pdf_bytes = generate_match_audit_pdf(detail)
+    filename = build_pdf_filename(match_id, str(detail.get("match_date") or ""))
+    return Response(
+        content=pdf_bytes,
+        media_type="application/pdf",
+        headers={"Content-Disposition": f'attachment; filename="{filename}"'},
+    )
+
+
 @app.get("/api/exceptions")
 def exceptions_list() -> Dict[str, Any]:
     return get_exceptions()
@@ -485,8 +500,7 @@ def update_settings(payload: Dict[str, Any]) -> Dict[str, Any]:
 
 @app.get("/api/system/sessions")
 async def system_sessions() -> Dict[str, Any]:
-    tb_url = str(get_settings().get("triunfobet_url") or "https://triunfobet.com/altenar#/sport/66")
-    return await cdp_browser.check_sessions(triunfobet_url=tb_url)
+    return await cdp_browser.check_sessions(triunfobet_url="https://www.sofascore.com/")
 
 
 @app.post("/api/system/open-browser")

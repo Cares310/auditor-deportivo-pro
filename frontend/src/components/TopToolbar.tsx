@@ -81,7 +81,7 @@ export const TopToolbar: React.FC<TopToolbarProps> = ({
                   Auditor Deportivo <span className="text-[#2997FF]">Pro</span>
                 </h1>
                 <span className="hidden sm:inline-flex items-center px-1.5 py-0.5 rounded bg-white/[0.06] border border-white/10 text-[10px] font-semibold text-slate-300">
-                  SofaScore IA + TriunfoBet
+                  SofaScore PRO
                 </span>
               </div>
               <p className="text-[11px] text-slate-400">

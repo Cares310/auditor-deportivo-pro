@@ -4,6 +4,7 @@ import {
   ArrowLeft,
   CheckCircle2,
   CloudRain,
+  Download,
   ExternalLink,
   Lock,
   Radar,
@@ -113,6 +114,14 @@ export const MatchDetailView: React.FC<MatchDetailViewProps> = ({
           >
             {showOddsEdit ? 'Cerrar Cuotas' : 'Ajustar Cuotas (Casa Final)'}
           </button>
+          <a
+            href={`/api/matches/${encodeURIComponent(match.id)}/export-pdf`}
+            download
+            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#16202A] hover:bg-[#1B2733] border border-[#243240] text-xs font-semibold text-slate-200 cursor-pointer"
+          >
+            <Download className="w-3.5 h-3.5 text-[#2DD4BF]" />
+            Exportar PDF
+          </a>
           <button
             disabled={blockReaudit || busy}
             onClick={() => onReaudit(match.id)}
@@ -260,20 +269,37 @@ export const MatchDetailView: React.FC<MatchDetailViewProps> = ({
               <QualityBadge value={b6.etiqueta_bloque_6 || b6.etiqueta_auditoria} />
             </div>
             <div className="space-y-2 text-xs">
+              {b6.lineup_verdict_badge && (
+                <div
+                  className={`px-2.5 py-1.5 rounded-lg border text-[10px] font-bold tracking-wide ${
+                    b6.lineup_verdict_badge === 'CONFIRMADO CON ONCE TITULAR'
+                      ? 'bg-emerald-500/15 border-emerald-500/40 text-emerald-300'
+                      : 'bg-rose-500/15 border-rose-500/40 text-rose-200'
+                  }`}
+                >
+                  {b6.lineup_verdict_badge}
+                </div>
+              )}
               {b6.justificacion_logica && (
                 <div className="p-2.5 rounded-lg bg-[#27A995]/10 border border-[#2DD4BF]/30">
-                  <div className="text-[10px] text-[#5EEAD4] font-bold uppercase">Justificación Lógica Local</div>
+                  <div className="text-[10px] text-[#5EEAD4] font-bold uppercase">Resumen Ejecutivo</div>
                   <div className="text-slate-200 mt-0.5 leading-relaxed">{b6.justificacion_logica}</div>
                 </div>
               )}
               <div className="p-2.5 rounded-lg bg-[#0F171E] border border-[#243240]">
                 <div className="text-[10px] text-emerald-400 font-bold uppercase">La buena (sin concesión)</div>
-                <div className="text-slate-100 font-semibold mt-0.5">{b6.la_buena}</div>
+                <div className="text-slate-100 font-semibold mt-0.5 leading-relaxed">{b6.la_buena}</div>
               </div>
               <div className="p-2.5 rounded-lg bg-[#0F171E] border border-[#243240]">
-                <div className="text-[10px] text-amber-400 font-bold uppercase">La menos mala (escalera / BB)</div>
-                <div className="text-slate-200 mt-0.5">{b6.la_menos_mala}</div>
+                <div className="text-[10px] text-amber-400 font-bold uppercase">La menos mala (concesión / escalera)</div>
+                <div className="text-slate-200 mt-0.5 leading-relaxed">{b6.la_menos_mala}</div>
               </div>
+              {b6.dinero_real && (
+                <div className="p-2.5 rounded-lg bg-[#0F171E] border border-[#243240]">
+                  <div className="text-[10px] text-[#5EEAD4] font-bold uppercase">Dinero real</div>
+                  <div className="text-slate-200 mt-0.5 leading-relaxed">{b6.dinero_real}</div>
+                </div>
+              )}
             </div>
           </div>
           <div className="text-[11px] text-slate-400 flex flex-wrap items-center justify-between gap-2 border-t border-[#243240] pt-2">
@@ -309,11 +335,13 @@ export const MatchDetailView: React.FC<MatchDetailViewProps> = ({
               </span>
             </div>
             <div className="text-sm font-bold text-white mb-1">{b7.pick_b7 || b7.decision}</div>
-            {b7.pick_b7 && <div className="text-[11px] text-emerald-300 mb-2">{b7.decision}</div>}
+            {b7.motivo_tecnico && (
+              <p className="text-[11px] text-slate-300 leading-relaxed mb-2">{b7.motivo_tecnico}</p>
+            )}
             <div className="text-[11px] text-slate-400 space-y-1">
-              <div>• Piso cuota unitaria: <strong className="text-slate-200">{b7.piso_cuota.toFixed(2)}</strong></div>
-              <div>• Rango combinado: <strong className="text-slate-200">{b7.rango_combinado}</strong></div>
-              <div>• Armado máx.: <strong className="text-slate-200">{b7.max_selecciones} selecciones / {b7.max_bet_builders} BB</strong></div>
+              <div>• Cuota unitaria: <strong className="text-slate-200">{b7.piso_cuota.toFixed(2)} – {(b7.techo_cuota_unitaria ?? 1.60).toFixed(2)}</strong></div>
+              <div>• Combinadas: <strong className="text-slate-200">{b7.rango_combinado}</strong></div>
+              <div>• Armado máx.: <strong className="text-slate-200">{b7.max_selecciones} selecciones / {b7.max_bet_builders} combinada</strong></div>
             </div>
           </div>
           {b7.seleccion && (
@@ -456,7 +484,9 @@ export const MatchDetailView: React.FC<MatchDetailViewProps> = ({
       <section className="rounded-xl border border-[#243240] bg-[#16202A] p-5 space-y-5">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <h3 className="text-sm font-bold text-white">{b5.titulo}</h3>
-          <span className="text-[11px] text-slate-400">Doble capa exacta i, j = 0..8</span>
+          <span className="text-[11px] text-slate-400">
+            {b5.poisson_split ? 'Capa Global y Capa Sede diferenciadas' : 'Capa Sede: N/D (usando Global)'}
+          </span>
         </div>
 
         <div className="grid grid-cols-1 xl:grid-cols-2 gap-4">
@@ -525,7 +555,9 @@ export const MatchDetailView: React.FC<MatchDetailViewProps> = ({
                     {row.poisson_global != null ? `${(row.poisson_global * 100).toFixed(1)}%` : '—'}
                   </td>
                   <td className="py-2 px-3 text-right text-slate-300">
-                    {row.poisson_split != null ? `${(row.poisson_split * 100).toFixed(1)}%` : '—'}
+                    {row.poisson_split != null ? `${(row.poisson_split * 100).toFixed(1)}%` : (
+                      <span className="text-[10px] text-slate-500">N/D (usando Global)</span>
+                    )}
                   </td>
                   <td className="py-2 px-3 text-right text-slate-300">
                     {row.prob_novig != null ? `${(row.prob_novig * 100).toFixed(1)}%` : '—'}

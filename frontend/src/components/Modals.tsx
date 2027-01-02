@@ -103,7 +103,7 @@ export const ResolveMatchModal: React.FC<{
             />
           </label>
           <label className="block text-xs">
-            <span className="text-slate-400">Nombre en TriunfoBet / Operador:</span>
+            <span className="text-slate-400">Nombre alternativo / Referencia:</span>
             <input
               value={opName}
               onChange={(e) => setOpName(e.target.value)}

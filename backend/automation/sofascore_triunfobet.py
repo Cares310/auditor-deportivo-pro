@@ -14,6 +14,7 @@ from database import (
     update_settlement_stats,
 )
 from matcher import match_pair, normalize_name
+from math_engine import sanitizar_racha
 from models import (
     ArbitroInfo,
     BajaClave,
@@ -54,6 +55,126 @@ CATEGORY_BY_LEAGUE_TAG: Dict[str, int] = {
 }
 
 DEFAULT_TRIUNFOBET_URL = "https://www.sofascore.com/"
+
+
+def validar_fecha_h2h(
+    fecha_str: Optional[str] = None,
+    timestamp: Optional[int] = None,
+) -> Optional[str]:
+    """Valida fecha H2H estricta YYYY-MM-DD (2000–2099, mes 01–12, día 01–31). Rechaza mes 00."""
+    if fecha_str:
+        m = re.fullmatch(r"\s*(\d{4})-(\d{2})-(\d{2})\s*", str(fecha_str))
+        if m:
+            y, mo, d = int(m.group(1)), int(m.group(2)), int(m.group(3))
+            if 2000 <= y <= 2099 and 1 <= mo <= 12 and 1 <= d <= 31:
+                try:
+                    return dt.date(y, mo, d).isoformat()
+                except ValueError:
+                    pass
+    if timestamp is not None:
+        try:
+            d_obj = dt.datetime.fromtimestamp(int(timestamp)).date()
+            if 2000 <= d_obj.year <= 2099:
+                return d_obj.isoformat()
+        except (TypeError, ValueError, OSError):
+            pass
+    return None
+
+
+def parse_referee_season_stats(
+    dom_text: str,
+    ref_api: Optional[Dict[str, Any]] = None,
+) -> Dict[str, Any]:
+    """Prioriza métricas del Torneo Actual / temporada en curso sobre Total Trayectoria."""
+    out: Dict[str, Any] = {
+        "nombre": str((ref_api or {}).get("name") or ""),
+        "partidos_temporada": 0,
+        "amarillas_promedio": 0.0,
+        "rojas_promedio": 0.0,
+        "penales_promedio": 0.0,
+        "fuente": "ninguna",
+    }
+    if dom_text:
+        # Descartar bloque de "Total Trayectoria" y capturar "Torneo Actual" / "Current Season"
+        m_sec = re.search(
+            r"(?:torneo actual|current\s*season|temporada actual|currentseasonstats)([\s\S]{0,420})",
+            dom_text,
+            flags=re.IGNORECASE,
+        )
+        if m_sec:
+            seg = re.split(r"(?:total trayectoria|career|all competitions)", m_sec.group(1), maxsplit=1, flags=re.IGNORECASE)[0]
+            m_y = re.search(r"(\d+(?:[.,]\d+)?)\s*(?:tarjetas?\s*)?(?:amarill[ao]s?|yellow(?:\s*cards?)?)", seg, flags=re.IGNORECASE) or re.search(r"(?:amarill[ao]s?|yellow(?:\s*cards?)?)[^\d]{0,15}(\d+(?:[.,]\d+)?)", seg, flags=re.IGNORECASE)
+            m_r = re.search(r"(\d+(?:[.,]\d+)?)\s*(?:tarjetas?\s*)?(?:rojas?|red(?:\s*cards?)?)", seg, flags=re.IGNORECASE) or re.search(r"(?:rojas?|red(?:\s*cards?)?)[^\d]{0,15}(\d+(?:[.,]\d+)?)", seg, flags=re.IGNORECASE)
+            m_p = re.search(r"(\d+(?:[.,]\d+)?)\s*(?:penal(?:es)?|penalt(?:y|ies))", seg, flags=re.IGNORECASE) or re.search(r"(?:penal(?:es)?|penalt(?:y|ies))[^\d]{0,15}(\d+(?:[.,]\d+)?)", seg, flags=re.IGNORECASE)
+            m_g = re.search(r"(\d+)\s*(?:partidos|matches|games)", seg, flags=re.IGNORECASE)
+            if m_y or m_p:
+                if m_y:
+                    out["amarillas_promedio"] = round(float(m_y.group(1).replace(",", ".")), 2)
+                if m_r:
+                    out["rojas_promedio"] = round(float(m_r.group(1).replace(",", ".")), 2)
+                if m_p:
+                    out["penales_promedio"] = round(float(m_p.group(1).replace(",", ".")), 2)
+                if m_g:
+                    out["partidos_temporada"] = int(m_g.group(1))
+                out["fuente"] = "torneo_actual_dom"
+                return out
+    if isinstance(ref_api, dict) and ref_api.get("name"):
+        games = int(ref_api.get("games") or 0)
+        yc = float(ref_api.get("yellowCards") or 0.0)
+        rc = float(ref_api.get("redCards") or 0.0)
+        pen = float(ref_api.get("penalties") or 0.0)
+        out["partidos_temporada"] = games
+        out["amarillas_promedio"] = round(yc / games, 2) if games > 0 else 0.0
+        out["rojas_promedio"] = round(rc / games, 2) if games > 0 else 0.0
+        out["penales_promedio"] = round(pen / games, 2) if games > 0 else 0.0
+        out["fuente"] = "api"
+    return out
+
+
+async def scroll_exhaustivo_pestana(
+    page: Any,
+    selector_contenedor: Optional[str] = None,
+    max_pasos: int = 25,
+    timeout_segundos: float = 35.0,
+) -> str:
+    """Scroll geométrico real hasta el fondo del contenedor (sin saltos fijos ni ancla de árbitro)."""
+    import asyncio
+    import time
+
+    tiempo_inicio = time.time()
+    paso = 0
+    alturas_estables = 0
+    ultimo_scroll_height = await page.evaluate("() => document.scrollingElement.scrollHeight")
+
+    while paso < max_pasos:
+        if (time.time() - tiempo_inicio) > timeout_segundos:
+            return "SCROLL_INCOMPLETO"
+        await page.evaluate(
+            "() => { window.scrollBy({ top: window.innerHeight * 0.65, behavior: 'instant' }); }"
+        )
+        await asyncio.sleep(0.7)
+        metricas = await page.evaluate(
+            "() => { let el = document.scrollingElement; return { scrollTop: el.scrollTop, clientHeight: el.clientHeight, scrollHeight: el.scrollHeight }; }"
+        )
+        scroll_top = metricas["scrollTop"]
+        client_height = metricas["clientHeight"]
+        nuevo_scroll_height = metricas["scrollHeight"]
+        ha_llegado_al_fondo = (scroll_top + client_height) >= (nuevo_scroll_height - 5)
+        if ha_llegado_al_fondo:
+            if nuevo_scroll_height == ultimo_scroll_height:
+                alturas_estables += 1
+            else:
+                alturas_estables = 0
+            if alturas_estables >= 2:
+                await asyncio.sleep(0.3)
+                return "COMPLETADO"
+            await asyncio.sleep(1.0)
+        else:
+            alturas_estables = 0
+        ultimo_scroll_height = nuevo_scroll_height
+        paso += 1
+    return "SCROLL_INCOMPLETO"
+
 
 
 def american_to_decimal(val: Any) -> Optional[float]:
@@ -614,11 +735,15 @@ async def extract_sofascore_match_cdp(
 
       let homeStats = null;
       let awayStats = null;
+      let homeSplitStats = null;
+      let awaySplitStats = null;
       if (ev && ev.homeTeam && ev.awayTeam && ev.tournament && ev.tournament.uniqueTournament && ev.season) {{
         const utId = ev.tournament.uniqueTournament.id;
         const sId = ev.season.id;
         homeStats = await getJson(`/team/${{ev.homeTeam.id}}/unique-tournament/${{utId}}/season/${{sId}}/statistics/overall`);
         awayStats = await getJson(`/team/${{ev.awayTeam.id}}/unique-tournament/${{utId}}/season/${{sId}}/statistics/overall`);
+        homeSplitStats = await getJson(`/team/${{ev.homeTeam.id}}/unique-tournament/${{utId}}/season/${{sId}}/statistics/home`);
+        awaySplitStats = await getJson(`/team/${{ev.awayTeam.id}}/unique-tournament/${{utId}}/season/${{sId}}/statistics/away`);
       }}
 
       const findTab = (regex) => {{
@@ -631,30 +756,53 @@ async def extract_sofascore_match_cdp(
         }});
       }};
 
-      const steppedScroll = async (maxSteps = 4) => {{
-        const chunks = [(document.body && document.body.innerText) ? document.body.innerText.slice(0, 12000) : ''];
-        const stepH = Math.max(400, Math.round((window.innerHeight || 800) * 0.6));
-        const maxH = Math.max(document.body ? document.body.scrollHeight : 0, stepH * 2);
-        let steps = 0;
-        for (let y = stepH; y < maxH && steps < maxSteps; y += stepH, steps++) {{
-          window.scrollTo(0, y);
-          await sleep(1700);
-          chunks.push((document.body && document.body.innerText) ? document.body.innerText.slice(0, 12000) : '');
+      // Scroll geométrico real (65% viewport, pausa 0.7s, 2 lecturas estables en fondo + confirmación 1.0s)
+      const scrollExhaustivo = async (scopeSelector = null, maxPasos = 25, maxMs = 14000) => {{
+        const t0 = Date.now();
+        let lastH = document.scrollingElement ? document.scrollingElement.scrollHeight : 0;
+        let stable = 0;
+        let chunks = [];
+        const snap = () => {{
+          const sc = scopeSelector ? (document.querySelector(scopeSelector) || document.body) : document.body;
+          return sc && sc.innerText ? sc.innerText.slice(0, 14000) : '';
+        }};
+        chunks.push(snap());
+        for (let step = 0; step < maxPasos; step++) {{
+          if ((Date.now() - t0) > maxMs) break;
+          window.scrollBy({{ top: Math.max(300, Math.round(window.innerHeight * 0.65)), behavior: 'instant' }});
+          await sleep(700);
+          chunks.push(snap());
+          const el = document.scrollingElement || document.documentElement;
+          const atBottom = (el.scrollTop + el.clientHeight) >= (el.scrollHeight - 5);
+          if (atBottom) {{
+            if (el.scrollHeight === lastH) stable += 1;
+            else stable = 0;
+            if (stable >= 2) {{
+              await sleep(300);
+              break;
+            }}
+            await sleep(1000);
+          }} else {{
+            stable = 0;
+          }}
+          lastH = el.scrollHeight;
         }}
         window.scrollTo(0, 0);
         return chunks.reduce((best, cur) => (cur.length >= best.length ? cur : best), '');
       }};
 
-      // 1) Pestaña AI Insights / Análisis con IA (hasta 20s + colchón 3s + scroll pausado 1.7s)
+      // 1) Pestaña AI Insights / Análisis con IA (sin exigir bloque de árbitro ni ausencias; 3s cambio + 0.9s colchón)
       let aiClicked = false;
       let aiText = '';
+      let insightsScopedText = '';
+      let refCurrentSeasonText = '';
       try {{
         const tabEl = findTab(/^(an[áa]lisis con ia|ai insights|ai analysis|previsi[óo]n ia|sofascore ai)$/i)
           || findTab(/an[áa]lisis con ia|ai insights/i);
         if (tabEl) {{
           tabEl.click();
           aiClicked = true;
-          const aiDl = Date.now() + 20000;
+          const aiDl = Date.now() + 3000;
           while (Date.now() < aiDl) {{
             const bl = ((document.body && document.body.innerText) ? document.body.innerText : '').toLowerCase();
             const hasSkel = Boolean(document.querySelector('[role="progressbar"], [aria-busy="true"], [class*="skeleton" i]'));
@@ -662,39 +810,43 @@ async def extract_sofascore_match_cdp(
               || bl.includes('previsión del partido de la ia') || bl.includes('prevision del partido de la ia')
               || bl.includes('probabilidad de victoria');
             if (hasFc && !hasSkel) break;
-            await sleep(350);
+            await sleep(250);
           }}
-          await sleep(3000);
+          await sleep(900);
         }}
-        aiText = await steppedScroll(4);
+        aiText = await scrollExhaustivo('div[class*="InsightsContainer"]', 25, 11000);
+        const insNode = document.querySelector('div[class*="InsightsContainer"]');
+        insightsScopedText = insNode && insNode.innerText ? insNode.innerText.slice(0, 12000) : '';
+        const refNode = document.querySelector('span[class*="CurrentSeasonStats"], [class*="CurrentSeasonStats"]');
+        if (refNode && refNode.parentElement) refCurrentSeasonText = refNode.parentElement.innerText || '';
       }} catch (e) {{
         aiText = (document.body && document.body.innerText) ? document.body.innerText.slice(0, 8000) : '';
       }}
 
-      // 2) Pestaña Odds / Cuotas (respaldo DOM hasta 15s + colchón 2.5s + scroll pausado)
+      // 2) Pestaña Odds / Cuotas (cambio 3.0s + colchón 0.8s + scroll real)
       let domOddsText = '';
       try {{
         const oddsTab = findTab(/^(odds|cuotas|momios)$/i);
         if (oddsTab) {{
           oddsTab.click();
-          const odDl = Date.now() + 15000;
+          const odDl = Date.now() + 3000;
           while (Date.now() < odDl) {{
             const ot = (document.body && document.body.innerText) ? document.body.innerText : '';
             if (/\\b[1-9]\\d?[.,]\\d{{2}}\\b/.test(ot)) break;
-            await sleep(350);
+            await sleep(250);
           }}
-          await sleep(2500);
-          domOddsText = await steppedScroll(2);
+          await sleep(800);
+          domOddsText = await scrollExhaustivo(null, 12, 5000);
         }}
       }} catch (e) {{}}
 
-      // 3) Pestaña Lineups / Alineaciones (hasta 15s)
+      // 3) Pestaña Lineups / Alineaciones (cambio 3.0s + colchón 0.8s)
       let lineupDomStatus = '';
       try {{
         const luTab = findTab(/^(alineaciones|lineups)$/i);
         if (luTab) {{
           luTab.click();
-          await sleep(1800);
+          await sleep(900);
           const luTxt = (document.body && document.body.innerText) ? document.body.innerText.slice(0, 3500).toLowerCase() : '';
           if (luTxt.includes('confirmada') || luTxt.includes('confirmed')) lineupDomStatus = 'CONFIRMADAS';
           else if (luTxt.includes('posible') || luTxt.includes('probable') || luTxt.includes('predicted')) lineupDomStatus = 'POSIBLES';
@@ -714,25 +866,28 @@ async def extract_sofascore_match_cdp(
         domOddsText,
         homeStats,
         awayStats,
+        homeSplitStats,
+        awaySplitStats,
         aiClicked,
         aiText,
+        insightsScopedText,
+        refCurrentSeasonText,
         pageUrl: location.href,
       }};
     }})()
     """
     anchor_js = (
-        "const t = (document.body && document.body.innerText) ? document.body.innerText.toLowerCase() : ''; "
-        "return t.includes('alineaciones') || t.includes('lineups') || t.includes('análisis con ia') "
-        "|| t.includes('ai insights') || t.includes('odds') || t.includes('cuotas') || t.length > 400;"
+        "return Boolean(document.querySelector('[role=\"tablist\"]')) "
+        "|| ((document.body && document.body.innerText) ? document.body.innerText.length > 400 : false);"
     )
     res = await cdp_browser.wait_and_eval_4phase(
         url,
         anchor_js=anchor_js,
         extract_js=js,
-        timeout_s=20.0,
-        quiet_ms=1300,
-        cushion_s=3.0,
-        extract_timeout_s=110.0,
+        timeout_s=8.0,
+        quiet_ms=600,
+        cushion_s=1.0,
+        extract_timeout_s=45.0,
     )
     if not res.get("ok"):
         return {
@@ -900,15 +1055,15 @@ async def audit_match_sofascore_triunfobet_cdp(
         raw.marcador_final = f"{ev['homeScore']['current']}-{ev['awayScore']['current']}"
 
     ref = ev.get("referee") or {}
-    if ref.get("name"):
-        games = int(ref.get("games") or 0)
-        yc = float(ref.get("yellowCards") or 0.0)
-        rc = float(ref.get("redCards") or 0.0)
+    ref_dom_txt = str(sdata.get("refCurrentSeasonText") or sdata.get("insightsScopedText") or sdata.get("aiText") or "")
+    parsed_ref = parse_referee_season_stats(ref_dom_txt, ref if ref.get("name") else None)
+    if ref.get("name") or parsed_ref.get("fuente") == "torneo_actual_dom":
         raw.contexto.arbitro = ArbitroInfo(
-            nombre=str(ref["name"]),
-            partidos_temporada=games,
-            amarillas_promedio=round(yc / games, 2) if games > 0 else raw.contexto.arbitro.amarillas_promedio,
-            rojas_promedio=round(rc / games, 2) if games > 0 else raw.contexto.arbitro.rojas_promedio,
+            nombre=str(ref.get("name") or raw.contexto.arbitro.nombre),
+            partidos_temporada=int(parsed_ref["partidos_temporada"] or raw.contexto.arbitro.partidos_temporada),
+            amarillas_promedio=float(parsed_ref["amarillas_promedio"] or raw.contexto.arbitro.amarillas_promedio),
+            rojas_promedio=float(parsed_ref["rojas_promedio"] or raw.contexto.arbitro.rojas_promedio),
+            penales_promedio=float(parsed_ref["penales_promedio"] or raw.contexto.arbitro.penales_promedio),
         )
 
     lu = sdata.get("lineups") or {}
@@ -1007,10 +1162,10 @@ async def audit_match_sofascore_triunfobet_cdp(
         raw.contexto.tabla = sorted(tabla_rows, key=lambda r: r.posicion)
     if home_pg.get("form"):
         u10, u5 = _parse_form_list(home_pg["form"])
-        raw.contexto.racha_local = RachaResumen(ultimos_10=u10, detalle_ultimos_5=u5)  # type: ignore[arg-type]
+        raw.contexto.racha_local = RachaResumen(ultimos_10=sanitizar_racha(u10), detalle_ultimos_5=u5)  # type: ignore[arg-type]
     if away_pg.get("form"):
         u10, u5 = _parse_form_list(away_pg["form"])
-        raw.contexto.racha_visita = RachaResumen(ultimos_10=u10, detalle_ultimos_5=u5)  # type: ignore[arg-type]
+        raw.contexto.racha_visita = RachaResumen(ultimos_10=sanitizar_racha(u10), detalle_ultimos_5=u5)  # type: ignore[arg-type]
 
     h2h_events = (sdata.get("h2h") or {}).get("events") or []
     h2h_parsed: List[H2HEntry] = []
@@ -1020,11 +1175,13 @@ async def audit_match_sofascore_triunfobet_cdp(
         as_ = (he.get("awayScore") or {}).get("current")
         if hs is None or as_ is None:
             continue
-        d_obj = dt.datetime.fromtimestamp(int(ts)).date() if ts else None
+        fecha_ok = validar_fecha_h2h(he.get("date"), ts)
+        if not fecha_ok:
+            continue
         h2h_parsed.append(
             H2HEntry(
-                fecha=d_obj.isoformat() if d_obj else "",
-                anio=d_obj.year if d_obj else None,
+                fecha=fecha_ok,
+                anio=int(fecha_ok[:4]),
                 local=str((he.get("homeTeam") or {}).get("name") or ""),
                 visitante=str((he.get("awayTeam") or {}).get("name") or ""),
                 marcador=f"{hs}-{as_}",
@@ -1054,6 +1211,25 @@ async def audit_match_sofascore_triunfobet_cdp(
     gs.corners_visita = _stat_avg(as_data, "corners", gs.corners_visita)
     gs.tarjetas_local = _stat_avg(hs_data, "yellowCards", gs.tarjetas_local)
     gs.tarjetas_visita = _stat_avg(as_data, "yellowCards", gs.tarjetas_visita)
+
+    # Splits reales local/visita (regla anti-duplicación: si no están disponibles, quedan en None)
+    hsp_data = sdata.get("homeSplitStats")
+    asp_data = sdata.get("awaySplitStats")
+    sp = raw.stats.split_sede
+    gf_lc = _stat_avg(hsp_data, "goalsScored")
+    gc_lc = _stat_avg(hsp_data, "goalsConceded")
+    gf_vf = _stat_avg(asp_data, "goalsScored")
+    gc_vf = _stat_avg(asp_data, "goalsConceded")
+    if all(v is not None for v in (gf_lc, gc_lc, gf_vf, gc_vf)):
+        sp.gf_local_casa = gf_lc
+        sp.gc_local_casa = gc_lc
+        sp.gf_visita_fuera = gf_vf
+        sp.gc_visita_fuera = gc_vf
+    else:
+        sp.gf_local_casa = None
+        sp.gc_local_casa = None
+        sp.gf_visita_fuera = None
+        sp.gc_visita_fuera = None
 
     comp_rows: List[SeasonStatRow] = []
     for label, field, unit in (
