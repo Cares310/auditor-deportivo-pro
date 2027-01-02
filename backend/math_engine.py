@@ -635,25 +635,86 @@ def auditar_partido(m: MatchInput) -> Dict[str, Any]:
                 key=lambda r: (-r["p_est"], -r["score"], r["delta_p"], B7_PRECEDENCE.get(r["key"], 9)),
             )[0]
 
-        # Bloque 8 (Superlibre): totalmente libre (sin piso ni techo de cuota), ordenado por índice de retorno ajustado
+        # Bloque 8 (Superlibre): totalmente libre, coherente con la tesis del reporte y sin vacíos injustificados
         valid_b8 = [r for r in comparativa_rows if r["cuota_real"] > 1.0]
+        favors_btts_si = (prob_ia_btts_si >= 0.55) or (p_glob["BTTS_Si"] >= 0.56)
+        favors_over_goals = (p_glob["Over_2.5"] >= 0.55) or (float(goles_ia.get("over_2_5") or 0.0) >= 0.55)
+        favors_under_goals = (p_glob["Under_2.5"] >= 0.58) or (float(goles_ia.get("under_2_5") or 0.0) >= 0.58)
+        favors_btts_no = (prob_ia_btts_no >= 0.58) and (p_glob["BTTS_No"] >= 0.56)
+        ia_p1 = float(ia.prob_1x2.get("1") or 0.0)
+        ia_p2 = float(ia.prob_1x2.get("2") or 0.0)
+        strong_away = ia_p2 >= 0.50 and p_glob["2"] >= 0.48
+        strong_home = ia_p1 >= 0.50 and p_glob["1"] >= 0.48
+
+        def _contradicts_thesis(r: Dict[str, Any]) -> bool:
+            k = r["key"]
+            if k == "BTTS_No" and (favors_btts_si or favors_over_goals):
+                return True
+            if k == "BTTS_Si" and (favors_btts_no and favors_under_goals):
+                return True
+            if k in ("Under_1.5", "Under_2.5") and (favors_over_goals and favors_btts_si):
+                return True
+            if k in ("Over_2.5", "Over_3.5") and (favors_under_goals and favors_btts_no):
+                return True
+            if k in ("1", "1X") and strong_away:
+                return True
+            if k in ("2", "X2") and strong_home:
+                return True
+            return False
+
+        coherent_b8 = [r for r in valid_b8 if not _contradicts_thesis(r)]
+        b8_contra_trend = False
+
+        # Tier 1: +EV y coherente con la tesis
         b8_primary = sorted(
-            [r for r in valid_b8 if r["ev_pct"] >= 0.0],
+            [r for r in coherent_b8 if r["ev_pct"] >= 0.0],
             key=lambda r: (-r["ira"], -r["p_est"], B8_LIQUIDITY.get(r["key"], 9)),
         )
         if b8_primary:
             b8_pool = b8_primary
             b8_winner = b8_primary[0]
         else:
-            # Contingencia Sección 5: EV >= -2.5% y Score >= 55.0 => Alternativa Secundaria (Riesgo Moderado)
+            # Tier 2: contingencia de riesgo moderado y coherente (EV >= -2.5% y Score >= 55.0)
             b8_cont = sorted(
-                [r for r in valid_b8 if r["ev_pct"] >= -2.5 and r["score"] >= 55.0],
+                [r for r in coherent_b8 if r["ev_pct"] >= -2.5 and r["score"] >= 55.0],
                 key=lambda r: (-r["score"], -r["ev_pct"], -r["p_est"], B8_LIQUIDITY.get(r["key"], 9)),
             )
             if b8_cont:
                 b8_pool = b8_cont
                 b8_winner = b8_cont[0]
                 b8_alternativa_secundaria = True
+            else:
+                # Tier 3: rescate por convicción estadística (evita SIN VALOR OPERATIVO vacío cuando hay señal real)
+                b8_main_keys = {"1", "2", "1X", "X2", "BTTS_Si", "BTTS_No", "Over_1.5", "Over_2.5", "Under_2.5", "Under_3.5"}
+                b8_rescue = sorted(
+                    [
+                        r for r in coherent_b8
+                        if r["key"] in b8_main_keys
+                        and r["cuota_real"] >= 1.15
+                        and r["ev_pct"] >= -5.5
+                        and (r["p_est"] >= 55.0 or (r["poisson_global"] or 0.0) >= 0.55)
+                    ],
+                    key=lambda r: (-r["ev_pct"], -r["score"], -r["p_est"], B8_LIQUIDITY.get(r["key"], 9)),
+                )
+                if b8_rescue:
+                    b8_pool = b8_rescue
+                    b8_winner = b8_rescue[0]
+                    b8_alternativa_secundaria = True
+                elif b7_winner is not None and not _contradicts_thesis(b7_winner):
+                    b8_pool = [b7_winner]
+                    b8_winner = b7_winner
+                    b8_heredado = True
+                    b8_alternativa_secundaria = True
+                else:
+                    # Último recurso contra-tendencia: solo con ventaja cuantitativa explícita muy fuerte
+                    b8_ct = sorted(
+                        [r for r in valid_b8 if r["ev_pct"] >= 5.0 and r["score"] >= 65.0],
+                        key=lambda r: (-r["ira"], -r["ev_pct"], -r["p_est"]),
+                    )
+                    if b8_ct:
+                        b8_pool = b8_ct
+                        b8_winner = b8_ct[0]
+                        b8_contra_trend = True
 
     # C5 — Bloque 6: Veredicto consolidado excluyente + coherencia obligatoria B6 ↔ B7
     if not c1_ok:
@@ -787,17 +848,27 @@ def auditar_partido(m: MatchInput) -> Dict[str, Any]:
         )
 
     # Bloque 8 — Superlibre (redacción ejecutiva + contingencia Alternativa Secundaria)
+    b8_contra_trend = locals().get("b8_contra_trend", False)
     secondary_pick = next((r for r in b8_pool if b8_winner is None or r["key"] != b8_winner["key"]), None)
     if b8_winner:
         top_sc = poisson_glob.get("top_scores") or []
         sc_txt = " o ".join(s["marcador"] for s in top_sc[:2]) if top_sc else "marcadores cerrados"
-        if b8_alternativa_secundaria:
+        goles_esp = lam_l_glob + lam_v_glob
+        if b8_contra_trend:
+            pick_b8 = f"{b8_winner['mercado']} (Contra-tendencia justificada) — Cuota: {b8_winner['cuota_real']:.2f}"
+            b8_decision = f"SELLAR — {pick_b8}"
+            b8_motivo = (
+                f"Aunque el guion base apuntaba a otra línea, {b8_winner['mercado']} a cuota {b8_winner['cuota_real']:.2f} "
+                f"muestra una ineficiencia cuantitativa muy marcada (ventaja estimada del {b8_winner['ev_pct']:+.1f}%). "
+                f"Con {goles_esp:.1f} goles esperados y marcadores probables como {sc_txt}, se documenta como opción contra-tendencia."
+            )
+        elif b8_alternativa_secundaria:
             pick_b8 = f"{b8_winner['mercado']} (Alternativa Secundaria · Riesgo Moderado) — Cuota: {b8_winner['cuota_real']:.2f}"
             b8_decision = f"SELLAR — {pick_b8}"
             b8_motivo = (
-                f"Ningún mercado arrojó ventaja positiva neta, por lo que se rescata la opción de mayor consistencia "
-                f"con resguardo moderado ({b8_winner['mercado']} a cuota {b8_winner['cuota_real']:.2f}). "
-                f"La tendencia de goles y la distribución proyectada apuntan con mayor frecuencia a {sc_txt}."
+                f"Sin una ventaja neta elevada en el mercado abierto, se prioriza la línea coherente de mayor convicción "
+                f"({b8_winner['mercado']} a cuota {b8_winner['cuota_real']:.2f}, respaldo combinado del {b8_winner['p_est']:.1f}%). "
+                f"Los {goles_esp:.1f} goles esperados y la proyección hacia {sc_txt} sostienen el guion del encuentro."
             )
         else:
             pick_b8 = f"{b8_winner['mercado']} — Cuota: {b8_winner['cuota_real']:.2f}"
@@ -805,7 +876,7 @@ def auditar_partido(m: MatchInput) -> Dict[str, Any]:
             b8_motivo = (
                 f"{b8_winner['mercado']} lidera el análisis libre por su equilibrio entre rendimiento esperado y solidez "
                 f"estadística (probabilidad combinada del {b8_winner['p_est']:.1f}%). "
-                f"El contexto competitivo y los marcadores más frecuentes ({sc_txt}) respaldan esta colocación sin techo de cuota."
+                f"Los {goles_esp:.1f} goles esperados y los marcadores más frecuentes ({sc_txt}) respaldan esta colocación sin techo de cuota."
             )
     else:
         pick_b8 = "SIN VALOR OPERATIVO"

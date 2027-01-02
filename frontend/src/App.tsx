@@ -483,6 +483,7 @@ function App() {
         (m) =>
           m.estado_auditoria !== 'LISTO' &&
           m.estado_auditoria !== 'LISTO_PARA_SELLAR' &&
+          m.estado_auditoria !== 'SIN_CAMBIOS' &&
           m.estado_partido !== 'EN VIVO' &&
           m.estado_partido !== 'FINALIZADO'
       );
@@ -513,7 +514,7 @@ function App() {
       (m) =>
         m.estado_partido !== 'EN VIVO' &&
         m.estado_partido !== 'FINALIZADO' &&
-        (forceGlobal || (m.estado_auditoria !== 'LISTO' && m.estado_auditoria !== 'LISTO_PARA_SELLAR'))
+        (forceGlobal || (m.estado_auditoria !== 'LISTO' && m.estado_auditoria !== 'LISTO_PARA_SELLAR' && m.estado_auditoria !== 'SIN_CAMBIOS'))
     );
     if (!queue.length) {
       notify('No hay partidos pendientes para auditar. Marca "Forzar re-auditoría global" para reconstruir.', 'info');

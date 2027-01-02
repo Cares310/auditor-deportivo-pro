@@ -756,3 +756,276 @@ def test_v22_master_acceptance_suite():
     for txt in visible_texts:
         assert "λ" not in txt and "ΔP" not in txt and "IRA =" not in txt and "LaTeX" not in txt
         assert len(txt) >= 50
+
+
+def test_v221_golden_extraction_isolation():
+    """Golden tests (Jornada 2 de Enero): extracción, sanitización, árbitro temporada actual, Córners IA y aislamiento."""
+    from automation.sofascore_triunfobet import apply_sofascore_extraction
+    from pdf_exporter import _pdf_safe_text, generate_match_audit_pdf
+
+    # Base "contaminada" simulando arrastre previo de otro encuentro
+    def _dirty_base(mid: str, fake_title: str) -> MatchInput:
+        m = _calidad_a_v21_input()
+        m.match_id = mid
+        m.partido = fake_title
+        m.equipo_local = "Fake Home"
+        m.equipo_visita = "Fake Away"
+        m.contexto.arbitro.nombre = "Carlos Muniz Munoz"
+        m.contexto.arbitro.partidos_temporada = 471
+        m.contexto.bajas_clave = [
+            {"equipo": "Otro", "jugador": "Omoruyi", "rol": "defensa", "motivo": "Residual", "impacto_alto": True},
+            {"equipo": "Otro", "jugador": "Felici", "rol": "ofensiva", "motivo": "Residual", "impacto_alto": True},
+            {"equipo": "Otro", "jugador": "Tzimas", "rol": "ofensiva", "motivo": "Residual", "impacto_alto": True},
+            {"equipo": "Otro", "jugador": "Luiz Felipe", "rol": "defensa", "motivo": "Residual", "impacto_alto": True},
+            {"equipo": "Otro", "jugador": "Šeško", "rol": "ofensiva", "motivo": "Residual", "impacto_alto": True},
+            {"equipo": "Otro", "jugador": "Baleba", "rol": "medio", "motivo": "Residual", "impacto_alto": True},
+            {"equipo": "Otro", "jugador": "Ugarte", "rol": "medio", "motivo": "Residual", "impacto_alto": True},
+        ]
+        m.sofascore_ia.jugadores_clave_local = [{"nombre": "Verbruggen", "posicion": "G"}]
+        m.sofascore_ia.jugadores_clave_visita = [{"nombre": "Maguire", "posicion": "D"}, {"nombre": "Shaw", "posicion": "D"}]
+        return m
+
+    # Caso 1: Cagliari vs. Genoa
+    s1 = {
+        "event": {
+            "homeTeam": {"id": 2719, "name": "Cagliari"},
+            "awayTeam": {"id": 2713, "name": "Genoa"},
+            "referee": {"id": 901, "name": "Valerio Crezzini", "games": 76, "yellowCards": 310, "redCards": 14, "penalties": 19},
+        },
+        "refereeSeasonStats": {"statistics": {"games": 8, "yellowCards": 34, "redCards": 2, "penalties": 1}},
+        "lineups": {"confirmed": False, "home": {"players": [], "missingPlayers": []}, "away": {"players": [], "missingPlayers": []}},
+        "pregame": {"homeTeam": {"form": "OV-1E-4D", "position": 15, "matches": 18, "value": 18}, "awayTeam": {"form": ["L", "D", "W", "L", "D"], "position": 13, "matches": 18, "value": 20}},
+        "h2h": {"events": []},
+        "aiText": "AI match forecast\nProbabilidad de victoria\n35% 32% 33%\nTotal de tiros de esquina: 8\n",
+        "odds": {
+            "markets": [
+                {"marketName": "Full time", "choices": [{"name": "1", "fractionalValue": "7/4"}, {"name": "X", "fractionalValue": "2/1"}, {"name": "2", "fractionalValue": "17/10"}]},
+            ]
+        },
+    }
+    m1, meta1 = apply_sofascore_extraction(_dirty_base("sofa-cagliari-genoa", "OLD FILE.pdf"), s1)
+    assert m1.partido == "Cagliari vs. Genoa"
+    assert m1.contexto.racha_local.ultimos_10 == "0V-1E-4D"
+    assert m1.sofascore_ia.estimados_ia.corners_totales == 8
+    assert m1.contexto.arbitro.nombre == "Valerio Crezzini"
+    assert m1.contexto.arbitro.partidos_temporada == 8  # no 76
+    bajas1 = {b.jugador for b in m1.contexto.bajas_clave}
+    assert not bajas1.intersection({"Omoruyi", "Felici", "Tzimas", "Luiz Felipe", "Šeško", "Baleba", "Ugarte"})
+    assert meta1["ai_found"] is True and meta1["odds_status"] == "OK"
+
+    # Caso 2: Rayo Vallecano vs. Atlético Madrid (sin árbitro en ficha => N/D, sin bajas cruzadas, cuotas X @ 4.10 y BTTS Sí @ 1.70)
+    s2 = {
+        "event": {
+            "homeTeam": {"id": 2818, "name": "Rayo Vallecano"},
+            "awayTeam": {"id": 2836, "name": "Atlético Madrid"},
+        },
+        "lineups": {"confirmed": False, "home": {"players": [], "missingPlayers": []}, "away": {"players": [], "missingPlayers": []}},
+        "pregame": {"homeTeam": {"form": "1V-2E-2D"}, "awayTeam": {"form": "4V-1E-0D"}},
+        "h2h": {"events": []},
+        "aiText": "AI match forecast\nFull-time win probability\n19% 25% 56%\nTotal corners\n13\n",
+        "odds": {
+            "markets": [
+                {"marketName": "Full time", "choices": [{"name": "1", "fractionalValue": "4.80"}, {"name": "X", "fractionalValue": "4.10"}, {"name": "2", "fractionalValue": "1.65"}]},
+                {"marketName": "Both teams to score", "choices": [{"name": "Yes", "fractionalValue": "1.70"}, {"name": "No", "fractionalValue": "2.10"}]},
+            ]
+        },
+    }
+    m2, meta2 = apply_sofascore_extraction(_dirty_base("sofa-rayo-atleti", "OLD"), s2)
+    assert m2.partido == "Rayo Vallecano vs. Atlético Madrid"
+    assert m2.sofascore_ia.estimados_ia.corners_totales == 13
+    assert m2.contexto.arbitro.nombre == "N/D"
+    assert m2.contexto.arbitro.partidos_temporada == 0
+    assert m2.triunfobet.odds_1x2["X"] == 4.10
+    assert m2.triunfobet.btts["Si"] == 1.70
+    bajas2 = {b.jugador for b in m2.contexto.bajas_clave}
+    assert "Luiz Felipe" not in bajas2 and not bajas2.intersection({"Omoruyi", "Felici", "Tzimas", "Šeško", "Baleba", "Ugarte"})
+    assert meta2["ai_found"] is True and meta2["odds_status"] == "OK"
+
+    # Caso 3: Brighton & Hove Albion vs. Manchester United (título fiel, Córners IA = 11, Paul Tierney 12 partidos, claves ofensivas)
+    s3 = {
+        "event": {
+            "homeTeam": {"id": 30, "name": "Brighton & Hove Albion"},
+            "awayTeam": {"id": 35, "name": "Manchester United"},
+            "referee": {"id": 55, "name": "Paul Tierney", "games": 471, "yellowCards": 1650, "redCards": 60, "penalties": 110},
+        },
+        "refereeSeasonStats": {"statistics": {"games": 12, "yellowCards": 46, "redCards": 1, "penalties": 3}},
+        "lineups": {
+            "confirmed": False,
+            "home": {
+                "players": [
+                    {"substitute": False, "player": {"id": 1, "name": "Verbruggen", "position": "G"}, "statistics": {"rating": 7.5}},
+                    {"substitute": False, "player": {"id": 2, "name": "Groß", "position": "M"}, "statistics": {"goals": 4, "goalAssist": 6, "rating": 7.6}},
+                    {"substitute": False, "player": {"id": 3, "name": "Kostoulas", "position": "F"}, "statistics": {"goals": 7, "goalAssist": 2, "rating": 7.3}},
+                ],
+                "missingPlayers": [],
+            },
+            "away": {
+                "players": [
+                    {"substitute": False, "player": {"id": 4, "name": "Maguire", "position": "D"}, "statistics": {"rating": 7.1}},
+                    {"substitute": False, "player": {"id": 5, "name": "Shaw", "position": "D"}, "statistics": {"rating": 7.0}},
+                    {"substitute": False, "player": {"id": 6, "name": "Bruno Fernandes", "position": "M"}, "statistics": {"goals": 6, "goalAssist": 8, "rating": 7.9}},
+                    {"substitute": False, "player": {"id": 7, "name": "Mbeumo", "position": "F"}, "statistics": {"goals": 9, "goalAssist": 3, "rating": 7.7}},
+                ],
+                "missingPlayers": [],
+            },
+        },
+        "pregame": {"homeTeam": {"form": "OV-2E-3D"}, "awayTeam": {"form": "3V-1E-1D"}},
+        "h2h": {"events": []},
+        "aiText": "AI match forecast\nFull-time win probability\n38% 26% 36%\nCórners IA: 11\n",
+        "odds": {
+            "markets": [
+                {"marketName": "Full time", "choices": [{"name": "1", "fractionalValue": "2.40"}, {"name": "X", "fractionalValue": "3.50"}, {"name": "2", "fractionalValue": "2.75"}]},
+                {"marketName": "Both teams to score", "choices": [{"name": "Yes", "fractionalValue": "1.60"}, {"name": "No", "fractionalValue": "2.25"}]},
+            ]
+        },
+    }
+    m3, meta3 = apply_sofascore_extraction(_dirty_base("sofa-bha-mun", "VS MANCHESTER CITY.pdf"), s3)
+    assert m3.partido == "Brighton & Hove Albion vs. Manchester United"
+    assert m3.contexto.racha_local.ultimos_10 == "0V-2E-3D"
+    assert m3.sofascore_ia.estimados_ia.corners_totales == 11
+    assert m3.contexto.arbitro.nombre == "Paul Tierney"
+    assert m3.contexto.arbitro.partidos_temporada == 12  # no 471
+    kl = {p["nombre"] for p in m3.sofascore_ia.jugadores_clave_local}
+    kv = {p["nombre"] for p in m3.sofascore_ia.jugadores_clave_visita}
+    assert {"Groß", "Kostoulas"}.issubset(kl) and "Verbruggen" not in kl
+    assert {"Bruno Fernandes", "Mbeumo"}.issubset(kv) and "Maguire" not in kv and "Shaw" not in kv
+    bajas3 = {b.jugador for b in m3.contexto.bajas_clave}
+    assert not bajas3.intersection({"Šeško", "Baleba", "Ugarte", "Tzimas", "Omoruyi", "Felici", "Luiz Felipe"})
+    assert meta3["ai_found"] is True and meta3["odds_status"] == "OK"
+
+    # Limpieza LaTeX en PDF (los paréntesis se escapan como \( \) por sintaxis literal PDF 1.4)
+    assert _pdf_safe_text(r"$\Delta P\_$ $(6\times6)$ $N/D$") == r"Diferencial P \(6x6\) N/D"
+    rep2 = auditar_partido(m2)
+    pdf2 = generate_match_audit_pdf({"partido": m2.partido, "liga": m2.liga, "match_date": "2027-01-02", "report": rep2}).decode("latin-1", "ignore")
+    assert "Arbitro: N/D" in pdf2 and "Corners IA: 13" in pdf2 and "triunfobet" not in pdf2.lower()
+
+
+def test_v222_visual_latex_and_closing_states():
+    """Verifica limpieza LaTeX total, estados LISTO_PARA_SELLAR / SIN_CAMBIOS y cero TriunfoBet en 3 casos testigo."""
+    from database import freeze_user_pick
+    from pdf_exporter import _pdf_safe_text, generate_match_audit_pdf
+
+    # 1) Limpieza LaTeX estricta ($$, $, \, \Delta, \_, \times)
+    dirty_samples = [
+        (r"$\Delta P\_$", "Diferencial P"),
+        (r"$$(6\times6)$$", r"\(6x6\)"),
+        (r"$N/D$", "N/D"),
+        (r"Margen $N/D$ y matriz $(6\times6)$ con $\Delta P\_$ = 4.2%", "Margen N/D y matriz \\(6x6\\) con Diferencial P = 4.2%"),
+    ]
+    for raw_txt, expected in dirty_samples:
+        cleaned = _pdf_safe_text(raw_txt)
+        assert cleaned == expected
+        assert "$" not in cleaned and r"\Delta" not in cleaned and r"\times" not in cleaned and r"\_" not in cleaned
+
+    # 2) Transiciones de cierre en los 3 partidos testigo (Cagliari, Rayo, Brighton)
+    cases = [
+        ("test-v222-cagliari", "Cagliari vs. Genoa", "Cagliari", "Genoa", "Serie A", False),
+        ("test-v222-rayo", "Rayo Vallecano vs. Atlético Madrid", "Rayo Vallecano", "Atlético Madrid", "LaLiga", True),
+        ("test-v222-brighton", "Brighton & Hove Albion vs. Manchester United", "Brighton & Hove Albion", "Manchester United", "Premier League", False),
+    ]
+    try:
+        for mid, title, h, a, liga, should_seal in cases:
+            m = _calidad_a_v21_input()
+            m.match_id = mid
+            m.partido = title
+            m.equipo_local = h
+            m.equipo_visita = a
+            m.liga = liga
+            m.alineaciones.titulares_local = ["P1", "P2"]
+            m.alineaciones.titulares_visita = ["P3", "P4"]
+
+            d1 = save_audit_pass(m, match_id=mid)
+            assert d1["estado_auditoria"] == "LISTO"
+            if should_seal:
+                freeze_user_pick(mid, f"{h} @ 1.42", 1.42, "Bloque 7 (Escalera)")
+            d2 = save_audit_pass(m, match_id=mid)
+            assert d2["estado_auditoria"] == "LISTO"
+            d3 = save_audit_pass(m, match_id=mid)
+            expected_state = "SIN_CAMBIOS" if should_seal else "LISTO_PARA_SELLAR"
+            assert d3["estado_auditoria"] == expected_state
+
+            pdf_text = generate_match_audit_pdf(d3).decode("latin-1", "ignore")
+            assert expected_state in pdf_text
+            assert "PENDIENTE_CIERRE" not in pdf_text
+            assert "triunfobet" not in pdf_text.lower()
+            assert r"\Delta" not in pdf_text and r"\times" not in pdf_text and r"\_" not in pdf_text
+    finally:
+        conn = get_conn()
+        ids = [c[0] for c in cases]
+        placeholders = ",".join("?" for _ in ids)
+        conn.execute(f"DELETE FROM audit_passes WHERE match_id IN ({placeholders})", ids)
+        conn.execute(f"DELETE FROM matches WHERE id IN ({placeholders})", ids)
+        conn.commit()
+        conn.close()
+
+
+def test_v223_bloque8_coherence_and_non_empty():
+    """Bloque 8 (Superlibre): no queda vacío con señal real (Rayo vs. Atleti) y no contradice el guion (Brighton vs. Man Utd)."""
+    # Caso Rayo Vallecano vs. Atlético Madrid (no debe quedar en SIN VALOR OPERATIVO)
+    m_rayo = MatchInput(
+        partido="Rayo Vallecano vs. Atlético Madrid",
+        equipo_local="Rayo Vallecano",
+        equipo_visita="Atlético Madrid",
+        liga="LaLiga",
+        league_tag="ESP-L1",
+        fecha_hora="2027-01-02T15:00:00",
+        sofascore_ia={
+            "prob_1x2": {"1": 0.19, "X": 0.25, "2": 0.56},
+            "btts_ia": {"pick": "Sí", "confianza": 0.54},
+            "goles_prob": {"under_2_5": 0.56, "over_2_5": 0.44},
+        },
+        stats={
+            "global_stats": {"gf_local": 0.9, "gc_local": 1.3, "gf_visita": 1.7, "gc_visita": 0.7},
+            "split_sede": {},
+        },
+        triunfobet={
+            "fuente": "SofaScore PRO",
+            "1x2": {"1": 4.80, "X": 4.10, "2": 1.65},
+            "doble_oportunidad": {"1X": 2.15, "12": 1.24, "X2": 1.17},
+            "btts": {"Si": 1.70, "No": 2.10},
+            "goles_ou": {"2.5": (2.05, 1.80), "3.5": (3.40, 1.32)},
+        },
+        alineaciones={"estado": "POSIBLES"},
+    )
+    r_rayo = auditar_partido(m_rayo)
+    b6_r = r_rayo["reporte_8_bloques"]["bloque_6_veredicto"]
+    b7_r = r_rayo["reporte_8_bloques"]["bloque_7_escalera"]
+    b8_r = r_rayo["reporte_8_bloques"]["bloque_8_superlibre"]
+    assert b8_r["pick_b8"] != "SIN VALOR OPERATIVO"
+    assert len(b8_r["motivo"]) >= 60
+    if b7_r["cumplio_reglas_excel"] == "SÍ":
+        assert r_rayo["calidad"] in ("CALIDAD A", "CALIDAD B")
+    # Nunca debe contradecir la ventaja clara del visitante con 1 / 1X
+    assert b8_r["seleccion"]["key"] not in ("1", "1X")
+    assert b6_r["la_buena"] and b6_r["la_menos_mala"]
+
+    # Caso Brighton & Hove Albion vs. Manchester United (IA + Poisson favorecen goles/BTTS Sí => prohíbe BTTS - No @ 2.50)
+    m_bha = MatchInput(
+        partido="Brighton & Hove Albion vs. Manchester United",
+        equipo_local="Brighton & Hove Albion",
+        equipo_visita="Manchester United",
+        liga="Premier League",
+        league_tag="ENG-PL",
+        fecha_hora="2027-01-02T12:30:00",
+        sofascore_ia={
+            "prob_1x2": {"1": 0.38, "X": 0.26, "2": 0.36},
+            "btts_ia": {"pick": "Sí", "confianza": 0.64},
+            "goles_prob": {"over_2_5": 0.60, "under_2_5": 0.40},
+        },
+        stats={
+            "global_stats": {"gf_local": 1.8, "gc_local": 1.5, "gf_visita": 1.6, "gc_visita": 1.4},
+            "split_sede": {},
+        },
+        triunfobet={
+            "fuente": "SofaScore PRO",
+            "1x2": {"1": 2.40, "X": 3.50, "2": 2.75},
+            "btts": {"Si": 1.60, "No": 2.50},  # BTTS No inflado a 2.50 no debe contradecir la tesis de goles
+            "goles_ou": {"1.5": (1.22, 4.10), "2.5": (1.72, 2.15)},
+        },
+        alineaciones={"estado": "POSIBLES"},
+    )
+    r_bha = auditar_partido(m_bha)
+    b8_b = r_bha["reporte_8_bloques"]["bloque_8_superlibre"]
+    assert b8_b["pick_b8"] != "SIN VALOR OPERATIVO"
+    assert b8_b["seleccion"]["key"] not in ("BTTS_No", "Under_1.5", "Under_2.5")
+    assert "BTTS — No" not in b8_b["pick_b8"]

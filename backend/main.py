@@ -315,7 +315,7 @@ async def audit_all_action(payload: BatchAuditRequest) -> Dict[str, Any]:
         if m["estado_partido"] in ("EN VIVO", "FINALIZADO"):
             skipped += 1
             continue
-        if not payload.force_reaudit and m["estado_auditoria"] in ("LISTO", "LISTO_PARA_SELLAR"):
+        if not payload.force_reaudit and m["estado_auditoria"] in ("LISTO", "LISTO_PARA_SELLAR", "SIN_CAMBIOS"):
             skipped += 1
             continue
         targets.append(m["id"])

@@ -84,50 +84,88 @@ def validar_fecha_h2h(
 def parse_referee_season_stats(
     dom_text: str,
     ref_api: Optional[Dict[str, Any]] = None,
+    ref_season_api: Optional[Dict[str, Any]] = None,
 ) -> Dict[str, Any]:
-    """Prioriza métricas del Torneo Actual / temporada en curso sobre Total Trayectoria."""
+    """Lee solo la muestra de la temporada actual (nunca acumulados históricos como 471 o 76) o 'N/D'."""
+    name = str((ref_api or {}).get("name") or "").strip()
     out: Dict[str, Any] = {
-        "nombre": str((ref_api or {}).get("name") or ""),
+        "nombre": name if name else "N/D",
         "partidos_temporada": 0,
         "amarillas_promedio": 0.0,
         "rojas_promedio": 0.0,
         "penales_promedio": 0.0,
-        "fuente": "ninguna",
+        "fuente": "nd",
     }
+    # Si no hay árbitro oficial en el evento, devolver "N/D" sin inventar ni cruzar datos
+    if not name:
+        return out
+
+    # 1) Estadística oficial de la competición/temporada actual vía API (descarta totales históricos > 45 partidos)
+    if isinstance(ref_season_api, dict):
+        st = ref_season_api.get("statistics") if isinstance(ref_season_api.get("statistics"), dict) else ref_season_api
+        games = int(st.get("games") or st.get("matches") or 0)
+        if 0 < games <= 45:
+            yc = float(st.get("yellowCards") or 0.0)
+            rc = float(st.get("redCards") or 0.0)
+            pen = float(st.get("penalties") or 0.0)
+            out["partidos_temporada"] = games
+            out["amarillas_promedio"] = round(yc / games, 2)
+            out["rojas_promedio"] = round(rc / games, 2)
+            out["penales_promedio"] = round(pen / games, 2)
+            out["fuente"] = "season_api"
+            return out
+
+    # 2) Bloque DOM / AI Insights de temporada actual (descartando "Total Trayectoria" / "Career")
     if dom_text:
-        # Descartar bloque de "Total Trayectoria" y capturar "Torneo Actual" / "Current Season"
         m_sec = re.search(
-            r"(?:torneo actual|current\s*season|temporada actual|currentseasonstats)([\s\S]{0,420})",
+            r"(?:torneo actual|current\s*season|temporada actual|currentseasonstats|esta temporada|this season)([\s\S]{0,420})",
             dom_text,
             flags=re.IGNORECASE,
         )
         if m_sec:
-            seg = re.split(r"(?:total trayectoria|career|all competitions)", m_sec.group(1), maxsplit=1, flags=re.IGNORECASE)[0]
-            m_y = re.search(r"(\d+(?:[.,]\d+)?)\s*(?:tarjetas?\s*)?(?:amarill[ao]s?|yellow(?:\s*cards?)?)", seg, flags=re.IGNORECASE) or re.search(r"(?:amarill[ao]s?|yellow(?:\s*cards?)?)[^\d]{0,15}(\d+(?:[.,]\d+)?)", seg, flags=re.IGNORECASE)
-            m_r = re.search(r"(\d+(?:[.,]\d+)?)\s*(?:tarjetas?\s*)?(?:rojas?|red(?:\s*cards?)?)", seg, flags=re.IGNORECASE) or re.search(r"(?:rojas?|red(?:\s*cards?)?)[^\d]{0,15}(\d+(?:[.,]\d+)?)", seg, flags=re.IGNORECASE)
-            m_p = re.search(r"(\d+(?:[.,]\d+)?)\s*(?:penal(?:es)?|penalt(?:y|ies))", seg, flags=re.IGNORECASE) or re.search(r"(?:penal(?:es)?|penalt(?:y|ies))[^\d]{0,15}(\d+(?:[.,]\d+)?)", seg, flags=re.IGNORECASE)
+            seg = re.split(
+                r"(?:total trayectoria|career|all competitions|hist[óo]rico)",
+                m_sec.group(1),
+                maxsplit=1,
+                flags=re.IGNORECASE,
+            )[0]
+            m_y = (
+                re.search(r"(\d+(?:[.,]\d+)?)\s*(?:tarjetas?\s*)?(?:amarill[ao]s?|yellow(?:\s*cards?)?)", seg, flags=re.IGNORECASE)
+                or re.search(r"(?:amarill[ao]s?|yellow(?:\s*cards?)?)[^\d]{0,15}(\d+(?:[.,]\d+)?)", seg, flags=re.IGNORECASE)
+            )
+            m_r = (
+                re.search(r"(\d+(?:[.,]\d+)?)\s*(?:tarjetas?\s*)?(?:rojas?|red(?:\s*cards?)?)", seg, flags=re.IGNORECASE)
+                or re.search(r"(?:rojas?|red(?:\s*cards?)?)[^\d]{0,15}(\d+(?:[.,]\d+)?)", seg, flags=re.IGNORECASE)
+            )
+            m_p = (
+                re.search(r"(\d+(?:[.,]\d+)?)\s*(?:penal(?:es)?|penalt(?:y|ies))", seg, flags=re.IGNORECASE)
+                or re.search(r"(?:penal(?:es)?|penalt(?:y|ies))[^\d]{0,15}(\d+(?:[.,]\d+)?)", seg, flags=re.IGNORECASE)
+            )
             m_g = re.search(r"(\d+)\s*(?:partidos|matches|games)", seg, flags=re.IGNORECASE)
-            if m_y or m_p:
+            games_dom = int(m_g.group(1)) if m_g else 0
+            if (m_y or m_p) and games_dom <= 45:
                 if m_y:
                     out["amarillas_promedio"] = round(float(m_y.group(1).replace(",", ".")), 2)
                 if m_r:
                     out["rojas_promedio"] = round(float(m_r.group(1).replace(",", ".")), 2)
                 if m_p:
                     out["penales_promedio"] = round(float(m_p.group(1).replace(",", ".")), 2)
-                if m_g:
-                    out["partidos_temporada"] = int(m_g.group(1))
+                out["partidos_temporada"] = games_dom
                 out["fuente"] = "torneo_actual_dom"
                 return out
-    if isinstance(ref_api, dict) and ref_api.get("name"):
+
+    # 3) Fallback API base: solo aceptar si es muestra razonable de temporada (<= 45 partidos); nunca 76 o 471
+    if isinstance(ref_api, dict):
         games = int(ref_api.get("games") or 0)
-        yc = float(ref_api.get("yellowCards") or 0.0)
-        rc = float(ref_api.get("redCards") or 0.0)
-        pen = float(ref_api.get("penalties") or 0.0)
-        out["partidos_temporada"] = games
-        out["amarillas_promedio"] = round(yc / games, 2) if games > 0 else 0.0
-        out["rojas_promedio"] = round(rc / games, 2) if games > 0 else 0.0
-        out["penales_promedio"] = round(pen / games, 2) if games > 0 else 0.0
-        out["fuente"] = "api"
+        if 0 < games <= 45:
+            yc = float(ref_api.get("yellowCards") or 0.0)
+            rc = float(ref_api.get("redCards") or 0.0)
+            pen = float(ref_api.get("penalties") or 0.0)
+            out["partidos_temporada"] = games
+            out["amarillas_promedio"] = round(yc / games, 2)
+            out["rojas_promedio"] = round(rc / games, 2)
+            out["penales_promedio"] = round(pen / games, 2)
+            out["fuente"] = "api_season_safe"
     return out
 
 
@@ -306,14 +344,16 @@ def _parse_ai_text(text: str) -> Dict[str, Any]:
             pass
 
     m_corners = re.search(
-        r"(?:total de tiros de esquina|total corners|c[óo]rners esperados)[^\d]{0,20}(\d{1,2}(?:[.,]\d+)?)",
+        r"(?:total de tiros de esquina|tiros de esquina|saques de esquina|total corners|corners totales|c[óo]rners\s*ia|corners\s*esperados)[^\d\n]{0,30}\n?\s*(\d{1,2}(?:[.,]\d+)?)",
         text,
         flags=re.IGNORECASE,
     )
     if m_corners:
         try:
-            out["estimados_ia"]["corners_totales"] = float(m_corners.group(1).replace(",", "."))
-            out["found_ai"] = True
+            c_val = float(m_corners.group(1).replace(",", "."))
+            if 0.0 <= c_val <= 30.0:
+                out["estimados_ia"]["corners_totales"] = int(c_val) if c_val.is_integer() else round(c_val, 1)
+                out["found_ai"] = True
         except ValueError:
             pass
 
@@ -737,6 +777,7 @@ async def extract_sofascore_match_cdp(
       let awayStats = null;
       let homeSplitStats = null;
       let awaySplitStats = null;
+      let refereeSeasonStats = null;
       if (ev && ev.homeTeam && ev.awayTeam && ev.tournament && ev.tournament.uniqueTournament && ev.season) {{
         const utId = ev.tournament.uniqueTournament.id;
         const sId = ev.season.id;
@@ -744,6 +785,9 @@ async def extract_sofascore_match_cdp(
         awayStats = await getJson(`/team/${{ev.awayTeam.id}}/unique-tournament/${{utId}}/season/${{sId}}/statistics/overall`);
         homeSplitStats = await getJson(`/team/${{ev.homeTeam.id}}/unique-tournament/${{utId}}/season/${{sId}}/statistics/home`);
         awaySplitStats = await getJson(`/team/${{ev.awayTeam.id}}/unique-tournament/${{utId}}/season/${{sId}}/statistics/away`);
+        if (ev.referee && ev.referee.id) {{
+          refereeSeasonStats = await getJson(`/referee/${{ev.referee.id}}/unique-tournament/${{utId}}/season/${{sId}}/statistics`);
+        }}
       }}
 
       const findTab = (regex) => {{
@@ -868,6 +912,7 @@ async def extract_sofascore_match_cdp(
         awayStats,
         homeSplitStats,
         awaySplitStats,
+        refereeSeasonStats,
         aiClicked,
         aiText,
         insightsScopedText,
@@ -966,6 +1011,331 @@ def _parse_form_list(form_list: Any) -> Tuple[str, List[str]]:
     return f"{v}V-{e}E-{d}D", mapped[-5:]
 
 
+def _select_offensive_key_players(players_arr: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    """Prioriza titulares ofensivos / creadores (F > M > D), excluyendo porteros y defensas descontextualizados."""
+    pos_rank = {"F": 0, "M": 1, "D": 2, "G": 9}
+    starters: List[Tuple[Tuple[int, float], Dict[str, Any]]] = []
+    for entry in players_arr or []:
+        if entry.get("substitute"):
+            continue
+        pl = entry.get("player") or {}
+        pid = pl.get("id")
+        pname = str(pl.get("name") or "").strip()
+        if not pname:
+            continue
+        pos = str(pl.get("position") or entry.get("position") or "").strip().upper()[:1]
+        if pos == "G":
+            continue
+        st = entry.get("statistics") or {}
+        goals = float(st.get("goals") or 0)
+        assists = float(st.get("goalAssist") or 0)
+        rating = float(st.get("rating") or 0)
+        impact = goals * 3.0 + assists * 2.0 + rating * 0.5
+        rank = pos_rank.get(pos, 3)
+        starters.append(
+            (
+                (rank, -impact),
+                {
+                    "nombre": pname,
+                    "posicion": pos or str(pl.get("position") or ""),
+                    "foto": f"https://img.sofascore.com/api/v1/player/{pid}/image" if pid else None,
+                    "goles": int(goals),
+                    "asistencias": int(assists),
+                },
+            )
+        )
+    starters.sort(key=lambda item: item[0])
+    non_def = [item[1] for item in starters if item[1]["posicion"] in ("F", "M")]
+    pool = non_def if len(non_def) >= 2 else [item[1] for item in starters]
+    return pool[:4]
+
+
+def apply_sofascore_extraction(
+    raw: MatchInput,
+    sdata: Dict[str, Any],
+) -> Tuple[MatchInput, Dict[str, Any]]:
+    """Aplica la extracción aislada de SofaScore PRO limpiando todo contexto residual del partido previo."""
+    # Aislamiento total de estado entre partidos (cero contaminación cruzada)
+    raw.contexto.bajas_clave = []
+    raw.contexto.h2h = []
+    raw.contexto.tabla = []
+    raw.contexto.arbitro = ArbitroInfo(
+        nombre="N/D",
+        partidos_temporada=0,
+        amarillas_promedio=0.0,
+        rojas_promedio=0.0,
+        penales_promedio=0.0,
+    )
+    raw.contexto.racha_local = RachaResumen(ultimos_10="0V-0E-0D", detalle_ultimos_5=[])
+    raw.contexto.racha_visita = RachaResumen(ultimos_10="0V-0E-0D", detalle_ultimos_5=[])
+    raw.sofascore_ia.jugadores_clave_local = []
+    raw.sofascore_ia.jugadores_clave_visita = []
+    raw.sofascore_ia.estimados_ia = EstimadosIA(tarjetas_amarillas=None, corners_totales=None)
+    raw.sofascore_ia.resumen_ia = ""
+    raw.alineaciones = LineupSnapshot(
+        estado="NO_DISPONIBLE",
+        titulares_local=[],
+        titulares_visita=[],
+        bajas_confirmadas=[],
+    )
+
+    ev = sdata.get("event") or {}
+    # Identificación fiel del partido desde SofaScore PRO (nunca hereda nombres de archivo locales)
+    ev_home_name = str((ev.get("homeTeam") or {}).get("name") or "").strip()
+    ev_away_name = str((ev.get("awayTeam") or {}).get("name") or "").strip()
+    if ev_home_name and ev_away_name:
+        raw.equipo_local = ev_home_name
+        raw.equipo_visita = ev_away_name
+        raw.partido = f"{ev_home_name} vs. {ev_away_name}"
+    home_team = raw.equipo_local or raw.partido.split("vs")[0].strip()
+    away_team = raw.equipo_visita or (raw.partido.split("vs")[1].lstrip(". ").strip() if "vs" in raw.partido else "")
+
+    if ev.get("homeTeam", {}).get("id"):
+        raw.logo_local = f"https://img.sofascore.com/api/v1/team/{ev['homeTeam']['id']}/image"
+    if ev.get("awayTeam", {}).get("id"):
+        raw.logo_visita = f"https://img.sofascore.com/api/v1/team/{ev['awayTeam']['id']}/image"
+
+    st_raw = str((ev.get("status") or {}).get("type") or "").lower()
+    if st_raw == "finished":
+        raw.estado_partido = "FINALIZADO"
+    if ev.get("homeScore", {}).get("current") is not None and ev.get("awayScore", {}).get("current") is not None:
+        raw.marcador_final = f"{ev['homeScore']['current']}-{ev['awayScore']['current']}"
+
+    # Árbitro: solo temporada actual o 'N/D'
+    ref = ev.get("referee") or {}
+    ref_dom_txt = str(sdata.get("refCurrentSeasonText") or sdata.get("insightsScopedText") or sdata.get("aiText") or "")
+    parsed_ref = parse_referee_season_stats(
+        ref_dom_txt,
+        ref if isinstance(ref, dict) and ref.get("name") else None,
+        sdata.get("refereeSeasonStats"),
+    )
+    raw.contexto.arbitro = ArbitroInfo(
+        nombre=str(parsed_ref["nombre"] or "N/D"),
+        partidos_temporada=int(parsed_ref["partidos_temporada"] or 0),
+        amarillas_promedio=float(parsed_ref["amarillas_promedio"] or 0.0),
+        rojas_promedio=float(parsed_ref["rojas_promedio"] or 0.0),
+        penales_promedio=float(parsed_ref["penales_promedio"] or 0.0),
+    )
+
+    # Alineaciones, bajas aisladas y jugadores clave ofensivos
+    lu = sdata.get("lineups") or {}
+    home_lu = (lu.get("home") or {}).get("players") or []
+    away_lu = (lu.get("away") or {}).get("players") or []
+    dom_lu = str(sdata.get("lineupDomStatus") or "")
+    if lu.get("confirmed") is True or dom_lu == "CONFIRMADAS":
+        lu_estado = "CONFIRMADAS"
+    elif home_lu or away_lu or dom_lu == "POSIBLES":
+        lu_estado = "POSIBLES"
+    else:
+        lu_estado = "NO_DISPONIBLE"
+
+    tit_l = [str((p.get("player") or {}).get("name") or "").strip() for p in home_lu if not p.get("substitute")][:11]
+    tit_v = [str((p.get("player") or {}).get("name") or "").strip() for p in away_lu if not p.get("substitute")][:11]
+    seen_bajas = set()
+    bajas: List[BajaClave] = []
+    for side_key, team_name in (("home", home_team), ("away", away_team)):
+        for mp in (lu.get(side_key) or {}).get("missingPlayers") or []:
+            pl_obj = mp.get("player") or {}
+            p_name = str(pl_obj.get("name") or "").strip()
+            if not p_name:
+                continue
+            dedup_key = (team_name.lower(), p_name.lower())
+            if dedup_key in seen_bajas:
+                continue
+            seen_bajas.add(dedup_key)
+            bajas.append(
+                BajaClave(
+                    equipo=team_name,
+                    jugador=p_name,
+                    rol="ofensiva",
+                    motivo=str(mp.get("description") or mp.get("reason") or "Baja"),
+                    impacto_alto=True,
+                )
+            )
+    raw.contexto.bajas_clave = bajas
+
+    raw.sofascore_ia.jugadores_clave_local = _select_offensive_key_players(home_lu)
+    raw.sofascore_ia.jugadores_clave_visita = _select_offensive_key_players(away_lu)
+
+    raw.alineaciones = LineupSnapshot(
+        estado=lu_estado,  # type: ignore[arg-type]
+        titulares_local=[x for x in tit_l if x],
+        titulares_visita=[x for x in tit_v if x],
+        bajas_confirmadas=[b.jugador for b in bajas],
+    )
+
+    # Tabla y rachas sanitizadas (siempre dígitos 0V-1E-4D, nunca 'OV-1E-4D')
+    pg = sdata.get("pregame") or {}
+    home_pg = pg.get("homeTeam") or {}
+    away_pg = pg.get("awayTeam") or {}
+    tabla_rows: List[EquipoTabla] = []
+    if home_pg.get("position"):
+        tabla_rows.append(
+            EquipoTabla(
+                posicion=int(home_pg["position"]),
+                equipo=home_team,
+                pj=int(home_pg.get("matches") or 0),
+                dif=0,
+                pts=int(home_pg.get("value") or 0),
+            )
+        )
+    if away_pg.get("position"):
+        tabla_rows.append(
+            EquipoTabla(
+                posicion=int(away_pg["position"]),
+                equipo=away_team,
+                pj=int(away_pg.get("matches") or 0),
+                dif=0,
+                pts=int(away_pg.get("value") or 0),
+            )
+        )
+    if tabla_rows:
+        raw.contexto.tabla = sorted(tabla_rows, key=lambda r: r.posicion)
+
+    if isinstance(home_pg.get("form"), str):
+        raw.contexto.racha_local = RachaResumen(ultimos_10=sanitizar_racha(home_pg["form"]), detalle_ultimos_5=[])
+    elif home_pg.get("form"):
+        u10, u5 = _parse_form_list(home_pg["form"])
+        raw.contexto.racha_local = RachaResumen(ultimos_10=sanitizar_racha(u10), detalle_ultimos_5=u5)  # type: ignore[arg-type]
+    if isinstance(away_pg.get("form"), str):
+        raw.contexto.racha_visita = RachaResumen(ultimos_10=sanitizar_racha(away_pg["form"]), detalle_ultimos_5=[])
+    elif away_pg.get("form"):
+        u10, u5 = _parse_form_list(away_pg["form"])
+        raw.contexto.racha_visita = RachaResumen(ultimos_10=sanitizar_racha(u10), detalle_ultimos_5=u5)  # type: ignore[arg-type]
+
+    # H2H validado
+    h2h_events = (sdata.get("h2h") or {}).get("events") or []
+    h2h_parsed: List[H2HEntry] = []
+    for he in h2h_events[:8]:
+        ts = he.get("startTimestamp")
+        hs = (he.get("homeScore") or {}).get("current")
+        as_ = (he.get("awayScore") or {}).get("current")
+        if hs is None or as_ is None:
+            continue
+        fecha_ok = validar_fecha_h2h(he.get("date"), ts)
+        if not fecha_ok:
+            continue
+        h2h_parsed.append(
+            H2HEntry(
+                fecha=fecha_ok,
+                anio=int(fecha_ok[:4]),
+                local=str((he.get("homeTeam") or {}).get("name") or ""),
+                visitante=str((he.get("awayTeam") or {}).get("name") or ""),
+                marcador=f"{hs}-{as_}",
+            )
+        )
+    raw.contexto.h2h = h2h_parsed
+
+    # Estadísticas globales + splits reales (sin duplicar global en sede)
+    hs_data = sdata.get("homeStats")
+    as_data = sdata.get("awayStats")
+    gs = raw.stats.global_stats
+    for field, attr in (("goalsScored", "gf_local"), ("goalsConceded", "gc_local")):
+        v = _stat_avg(hs_data, field)
+        if v is not None:
+            setattr(gs, attr, v)
+    for field, attr in (("goalsScored", "gf_visita"), ("goalsConceded", "gc_visita")):
+        v = _stat_avg(as_data, field)
+        if v is not None:
+            setattr(gs, attr, v)
+    gs.corners_local = _stat_avg(hs_data, "corners", gs.corners_local)
+    gs.corners_visita = _stat_avg(as_data, "corners", gs.corners_visita)
+    gs.tarjetas_local = _stat_avg(hs_data, "yellowCards", gs.tarjetas_local)
+    gs.tarjetas_visita = _stat_avg(as_data, "yellowCards", gs.tarjetas_visita)
+
+    hsp_data = sdata.get("homeSplitStats")
+    asp_data = sdata.get("awaySplitStats")
+    sp = raw.stats.split_sede
+    gf_lc = _stat_avg(hsp_data, "goalsScored")
+    gc_lc = _stat_avg(hsp_data, "goalsConceded")
+    gf_vf = _stat_avg(asp_data, "goalsScored")
+    gc_vf = _stat_avg(asp_data, "goalsConceded")
+    if all(v is not None for v in (gf_lc, gc_lc, gf_vf, gc_vf)):
+        sp.gf_local_casa = gf_lc
+        sp.gc_local_casa = gc_lc
+        sp.gf_visita_fuera = gf_vf
+        sp.gc_visita_fuera = gc_vf
+    else:
+        sp.gf_local_casa = None
+        sp.gc_local_casa = None
+        sp.gf_visita_fuera = None
+        sp.gc_visita_fuera = None
+
+    comp_rows: List[SeasonStatRow] = []
+    for label, field, unit in (
+        ("Goles por partido", "goalsScored", ""),
+        ("Goles recibidos", "goalsConceded", ""),
+        ("Disparos por partido", "shots", ""),
+        ("Tiros a puerta", "shotsOnTarget", ""),
+        ("Tiros de esquina", "corners", ""),
+        ("Tarjetas amarillas", "yellowCards", ""),
+    ):
+        vl = _stat_avg(hs_data, field)
+        vv = _stat_avg(as_data, field)
+        if vl is not None and vv is not None:
+            comp_rows.append(SeasonStatRow(metric=label, local=vl, visita=vv, unit=unit))
+    if isinstance(hs_data, dict) and isinstance(as_data, dict):
+        pl_pos = (hs_data.get("statistics") or {}).get("averageBallPossession")
+        pv_pos = (as_data.get("statistics") or {}).get("averageBallPossession")
+        if pl_pos is not None and pv_pos is not None:
+            comp_rows.append(
+                SeasonStatRow(
+                    metric="Posesión de pelota",
+                    local=round(float(pl_pos), 1),
+                    visita=round(float(pv_pos), 1),
+                    unit="%",
+                )
+            )
+    if comp_rows:
+        gs.comparativa = comp_rows
+
+    # AI Insights (incluye Córners IA entero o None si falta)
+    parsed_ai = sdata.get("parsed_ai") or _parse_ai_text(str(sdata.get("aiText") or ""))
+    ai_found = bool(parsed_ai.get("prob_1x2"))
+    if parsed_ai.get("prob_1x2"):
+        raw.sofascore_ia.prob_1x2 = parsed_ai["prob_1x2"]
+    if parsed_ai.get("btts_ia"):
+        raw.sofascore_ia.btts_ia = BttsIA(**parsed_ai["btts_ia"])
+    if parsed_ai.get("goles_prob"):
+        raw.sofascore_ia.goles_prob = dict(parsed_ai["goles_prob"])
+    est_ai = parsed_ai.get("estimados_ia") or {}
+    raw.sofascore_ia.estimados_ia = EstimadosIA(
+        tarjetas_amarillas=est_ai.get("tarjetas_amarillas"),
+        corners_totales=est_ai.get("corners_totales"),
+    )
+    if parsed_ai.get("resumen_ia"):
+        raw.sofascore_ia.resumen_ia = parsed_ai["resumen_ia"]
+
+    # Cuotas 100% desde SofaScore PRO Odds (sin mezclar estados previos)
+    odds_extracted = _extract_sofascore_all_odds(sdata.get("odds"), str(sdata.get("domOddsText") or ""))
+    raw.triunfobet.odds_1x2 = {}
+    raw.triunfobet.doble_oportunidad = {}
+    raw.triunfobet.btts = {}
+    raw.triunfobet.goles_ou = {}
+    raw.triunfobet.corners_ou = {}
+    raw.triunfobet.tarjetas_ou = {}
+    odds_status = "SIN_CUOTAS_SOFASCORE"
+    odds_detail = "No se detectaron cuotas 1X2 en SofaScore Odds."
+    if odds_extracted.get("1x2"):
+        o1x2 = odds_extracted["1x2"]
+        ov = sum(1.0 / v for v in o1x2.values() if v > 1.0)
+        if 1.01 <= ov <= 1.25:
+            raw.triunfobet.fuente = "SofaScore PRO"
+            raw.triunfobet.odds_1x2 = o1x2
+            raw.triunfobet.doble_oportunidad = dict(odds_extracted.get("doble_oportunidad") or {})
+            raw.triunfobet.btts = dict(odds_extracted.get("btts") or {})
+            raw.triunfobet.goles_ou = dict(odds_extracted.get("goles_ou") or {})
+            raw.triunfobet.corners_ou = dict(odds_extracted.get("corners_ou") or {})
+            raw.triunfobet.tarjetas_ou = dict(odds_extracted.get("tarjetas_ou") or {})
+            odds_status = "OK"
+            odds_detail = f"Cuotas SofaScore PRO (1X2: {o1x2['1']}/{o1x2['X']}/{o1x2['2']} · OV {ov:.3f})."
+        else:
+            odds_status = "OVERROUND_INVALIDO"
+            odds_detail = f"Overround 1X2 fuera de rango ({ov:.3f}; esperado 1.01–1.25)."
+
+    return raw, {"ai_found": ai_found, "odds_status": odds_status, "odds_detail": odds_detail}
+
+
 async def audit_match_sofascore_triunfobet_cdp(
     match_id: str,
     triunfobet_url: str = DEFAULT_TRIUNFOBET_URL,
@@ -1042,275 +1412,16 @@ async def audit_match_sofascore_triunfobet_cdp(
         return detail, diagnostic
 
     sdata = sofa_res["data"]
-    ev = sdata.get("event") or {}
-    if ev.get("homeTeam", {}).get("id"):
-        raw.logo_local = f"https://img.sofascore.com/api/v1/team/{ev['homeTeam']['id']}/image"
-    if ev.get("awayTeam", {}).get("id"):
-        raw.logo_visita = f"https://img.sofascore.com/api/v1/team/{ev['awayTeam']['id']}/image"
-
-    st_raw = str((ev.get("status") or {}).get("type") or "").lower()
-    if st_raw == "finished":
-        raw.estado_partido = "FINALIZADO"
-    if ev.get("homeScore", {}).get("current") is not None and ev.get("awayScore", {}).get("current") is not None:
-        raw.marcador_final = f"{ev['homeScore']['current']}-{ev['awayScore']['current']}"
-
-    ref = ev.get("referee") or {}
-    ref_dom_txt = str(sdata.get("refCurrentSeasonText") or sdata.get("insightsScopedText") or sdata.get("aiText") or "")
-    parsed_ref = parse_referee_season_stats(ref_dom_txt, ref if ref.get("name") else None)
-    if ref.get("name") or parsed_ref.get("fuente") == "torneo_actual_dom":
-        raw.contexto.arbitro = ArbitroInfo(
-            nombre=str(ref.get("name") or raw.contexto.arbitro.nombre),
-            partidos_temporada=int(parsed_ref["partidos_temporada"] or raw.contexto.arbitro.partidos_temporada),
-            amarillas_promedio=float(parsed_ref["amarillas_promedio"] or raw.contexto.arbitro.amarillas_promedio),
-            rojas_promedio=float(parsed_ref["rojas_promedio"] or raw.contexto.arbitro.rojas_promedio),
-            penales_promedio=float(parsed_ref["penales_promedio"] or raw.contexto.arbitro.penales_promedio),
-        )
-
-    lu = sdata.get("lineups") or {}
-    home_lu = (lu.get("home") or {}).get("players") or []
-    away_lu = (lu.get("away") or {}).get("players") or []
-    dom_lu = str(sdata.get("lineupDomStatus") or "")
-    if lu.get("confirmed") is True or dom_lu == "CONFIRMADAS":
-        lu_estado = "CONFIRMADAS"
-    elif home_lu or away_lu or dom_lu == "POSIBLES":
-        lu_estado = "POSIBLES"
-    else:
-        lu_estado = "NO_DISPONIBLE"
-
-    tit_l = [str((p.get("player") or {}).get("name") or "") for p in home_lu if not p.get("substitute")][:11]
-    tit_v = [str((p.get("player") or {}).get("name") or "") for p in away_lu if not p.get("substitute")][:11]
-    bajas: List[BajaClave] = []
-    for side_key, team_name in (("home", home_team), ("away", away_team)):
-        for mp in (lu.get(side_key) or {}).get("missingPlayers") or []:
-            pl_obj = mp.get("player") or {}
-            p_name = str(pl_obj.get("name") or "").strip()
-            if p_name:
-                bajas.append(
-                    BajaClave(
-                        equipo=team_name,
-                        jugador=p_name,
-                        rol="ofensiva",
-                        motivo=str(mp.get("description") or mp.get("reason") or "Baja"),
-                        impacto_alto=True,
-                    )
-                )
-    if bajas:
-        raw.contexto.bajas_clave = bajas
-
-    def _top_players(players_arr: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
-        out_p: List[Dict[str, Any]] = []
-        for entry in players_arr[:8]:
-            if entry.get("substitute"):
-                continue
-            pl = entry.get("player") or {}
-            pid = pl.get("id")
-            pname = str(pl.get("name") or "").strip()
-            if not pname:
-                continue
-            out_p.append(
-                {
-                    "nombre": pname,
-                    "posicion": str(pl.get("position") or entry.get("position") or ""),
-                    "foto": f"https://img.sofascore.com/api/v1/player/{pid}/image" if pid else None,
-                    "goles": (entry.get("statistics") or {}).get("goals") or 0,
-                    "asistencias": (entry.get("statistics") or {}).get("goalAssist") or 0,
-                }
-            )
-            if len(out_p) >= 4:
-                break
-        return out_p
-
-    key_l = _top_players(home_lu)
-    key_v = _top_players(away_lu)
-    if key_l:
-        raw.sofascore_ia.jugadores_clave_local = key_l
-    if key_v:
-        raw.sofascore_ia.jugadores_clave_visita = key_v
-
-    raw.alineaciones = LineupSnapshot(
-        estado=lu_estado,  # type: ignore[arg-type]
-        titulares_local=[x for x in tit_l if x],
-        titulares_visita=[x for x in tit_v if x],
-        bajas_confirmadas=[b.jugador for b in bajas],
-    )
-
-    pg = sdata.get("pregame") or {}
-    home_pg = pg.get("homeTeam") or {}
-    away_pg = pg.get("awayTeam") or {}
-    tabla_rows: List[EquipoTabla] = []
-    if home_pg.get("position"):
-        tabla_rows.append(
-            EquipoTabla(
-                posicion=int(home_pg["position"]),
-                equipo=home_team,
-                pj=int(home_pg.get("matches") or 0),
-                dif=0,
-                pts=int(home_pg.get("value") or 0),
-            )
-        )
-    if away_pg.get("position"):
-        tabla_rows.append(
-            EquipoTabla(
-                posicion=int(away_pg["position"]),
-                equipo=away_team,
-                pj=int(away_pg.get("matches") or 0),
-                dif=0,
-                pts=int(away_pg.get("value") or 0),
-            )
-        )
-    if tabla_rows:
-        raw.contexto.tabla = sorted(tabla_rows, key=lambda r: r.posicion)
-    if home_pg.get("form"):
-        u10, u5 = _parse_form_list(home_pg["form"])
-        raw.contexto.racha_local = RachaResumen(ultimos_10=sanitizar_racha(u10), detalle_ultimos_5=u5)  # type: ignore[arg-type]
-    if away_pg.get("form"):
-        u10, u5 = _parse_form_list(away_pg["form"])
-        raw.contexto.racha_visita = RachaResumen(ultimos_10=sanitizar_racha(u10), detalle_ultimos_5=u5)  # type: ignore[arg-type]
-
-    h2h_events = (sdata.get("h2h") or {}).get("events") or []
-    h2h_parsed: List[H2HEntry] = []
-    for he in h2h_events[:8]:
-        ts = he.get("startTimestamp")
-        hs = (he.get("homeScore") or {}).get("current")
-        as_ = (he.get("awayScore") or {}).get("current")
-        if hs is None or as_ is None:
-            continue
-        fecha_ok = validar_fecha_h2h(he.get("date"), ts)
-        if not fecha_ok:
-            continue
-        h2h_parsed.append(
-            H2HEntry(
-                fecha=fecha_ok,
-                anio=int(fecha_ok[:4]),
-                local=str((he.get("homeTeam") or {}).get("name") or ""),
-                visitante=str((he.get("awayTeam") or {}).get("name") or ""),
-                marcador=f"{hs}-{as_}",
-            )
-        )
-    if h2h_parsed:
-        raw.contexto.h2h = h2h_parsed
-
-    hs_data = sdata.get("homeStats")
-    as_data = sdata.get("awayStats")
-    gs = raw.stats.global_stats
-    for field, attr in (
-        ("goalsScored", "gf_local"),
-        ("goalsConceded", "gc_local"),
-    ):
-        v = _stat_avg(hs_data, field)
-        if v is not None:
-            setattr(gs, attr, v)
-    for field, attr in (
-        ("goalsScored", "gf_visita"),
-        ("goalsConceded", "gc_visita"),
-    ):
-        v = _stat_avg(as_data, field)
-        if v is not None:
-            setattr(gs, attr, v)
-    gs.corners_local = _stat_avg(hs_data, "corners", gs.corners_local)
-    gs.corners_visita = _stat_avg(as_data, "corners", gs.corners_visita)
-    gs.tarjetas_local = _stat_avg(hs_data, "yellowCards", gs.tarjetas_local)
-    gs.tarjetas_visita = _stat_avg(as_data, "yellowCards", gs.tarjetas_visita)
-
-    # Splits reales local/visita (regla anti-duplicación: si no están disponibles, quedan en None)
-    hsp_data = sdata.get("homeSplitStats")
-    asp_data = sdata.get("awaySplitStats")
-    sp = raw.stats.split_sede
-    gf_lc = _stat_avg(hsp_data, "goalsScored")
-    gc_lc = _stat_avg(hsp_data, "goalsConceded")
-    gf_vf = _stat_avg(asp_data, "goalsScored")
-    gc_vf = _stat_avg(asp_data, "goalsConceded")
-    if all(v is not None for v in (gf_lc, gc_lc, gf_vf, gc_vf)):
-        sp.gf_local_casa = gf_lc
-        sp.gc_local_casa = gc_lc
-        sp.gf_visita_fuera = gf_vf
-        sp.gc_visita_fuera = gc_vf
-    else:
-        sp.gf_local_casa = None
-        sp.gc_local_casa = None
-        sp.gf_visita_fuera = None
-        sp.gc_visita_fuera = None
-
-    comp_rows: List[SeasonStatRow] = []
-    for label, field, unit in (
-        ("Goles por partido", "goalsScored", ""),
-        ("Goles recibidos", "goalsConceded", ""),
-        ("Disparos por partido", "shots", ""),
-        ("Tiros a puerta", "shotsOnTarget", ""),
-        ("Tiros de esquina", "corners", ""),
-        ("Tarjetas amarillas", "yellowCards", ""),
-    ):
-        vl = _stat_avg(hs_data, field)
-        vv = _stat_avg(as_data, field)
-        if vl is not None and vv is not None:
-            comp_rows.append(SeasonStatRow(metric=label, local=vl, visita=vv, unit=unit))
-    if isinstance(hs_data, dict) and isinstance(as_data, dict):
-        pl_pos = (hs_data.get("statistics") or {}).get("averageBallPossession")
-        pv_pos = (as_data.get("statistics") or {}).get("averageBallPossession")
-        if pl_pos is not None and pv_pos is not None:
-            comp_rows.append(
-                SeasonStatRow(
-                    metric="Posesión de pelota",
-                    local=round(float(pl_pos), 1),
-                    visita=round(float(pv_pos), 1),
-                    unit="%",
-                )
-            )
-    if comp_rows:
-        gs.comparativa = comp_rows
-
-    # Extracción de AI Insights
-    parsed_ai = sdata.get("parsed_ai") or {}
-    if parsed_ai.get("prob_1x2"):
-        raw.sofascore_ia.prob_1x2 = parsed_ai["prob_1x2"]
-        diagnostic["sofascore_ai_found"] = True
-        diagnostic["sofascore_status"] = "OK_PRO_IA"
-    else:
-        diagnostic["sofascore_status"] = "SIN_IA_SOFASCORE"
-    if parsed_ai.get("btts_ia"):
-        raw.sofascore_ia.btts_ia = BttsIA(**parsed_ai["btts_ia"])
-    if parsed_ai.get("goles_prob"):
-        raw.sofascore_ia.goles_prob = {
-            **raw.sofascore_ia.goles_prob,
-            **parsed_ai["goles_prob"],
-        }
-    if parsed_ai.get("estimados_ia"):
-        raw.sofascore_ia.estimados_ia = EstimadosIA(
-            tarjetas_amarillas=parsed_ai["estimados_ia"].get("tarjetas_amarillas", raw.sofascore_ia.estimados_ia.tarjetas_amarillas),
-            corners_totales=parsed_ai["estimados_ia"].get("corners_totales", raw.sofascore_ia.estimados_ia.corners_totales),
-        )
-    if parsed_ai.get("resumen_ia"):
-        raw.sofascore_ia.resumen_ia = parsed_ai["resumen_ia"]
-
-    # Extracción de cuotas 100% desde SofaScore PRO Odds (sin TriunfoBet)
-    odds_extracted = _extract_sofascore_all_odds(sdata.get("odds"), str(sdata.get("domOddsText") or ""))
-    if odds_extracted.get("1x2"):
-        o1x2 = odds_extracted["1x2"]
-        ov = sum(1.0 / v for v in o1x2.values() if v > 1.0)
-        if 1.01 <= ov <= 1.25:
-            raw.triunfobet.fuente = "SofaScore PRO"
-            raw.triunfobet.odds_1x2 = o1x2
-            if odds_extracted.get("doble_oportunidad"):
-                raw.triunfobet.doble_oportunidad = odds_extracted["doble_oportunidad"]
-            if odds_extracted.get("btts"):
-                raw.triunfobet.btts = odds_extracted["btts"]
-            if odds_extracted.get("goles_ou"):
-                raw.triunfobet.goles_ou = odds_extracted["goles_ou"]
-            if odds_extracted.get("corners_ou"):
-                raw.triunfobet.corners_ou = odds_extracted["corners_ou"]
-            if odds_extracted.get("tarjetas_ou"):
-                raw.triunfobet.tarjetas_ou = odds_extracted["tarjetas_ou"]
-            diagnostic["triunfobet_status"] = "OK"
-            diagnostic["triunfobet_detail"] = f"Cuotas SofaScore PRO (1X2: {o1x2['1']}/{o1x2['X']}/{o1x2['2']} · OV {ov:.3f})."
-        else:
-            diagnostic["triunfobet_status"] = "OVERROUND_INVALIDO"
-            diagnostic["triunfobet_detail"] = f"Overround 1X2 fuera de rango ({ov:.3f}; esperado 1.01–1.25)."
-            override_audit_status = "REAUDITAR"
-            override_calidad = "REAUDITAR"
-            override_match_detail = f"[OVERROUND_INVALIDO] {diagnostic['triunfobet_detail']}"
-    else:
-        diagnostic["triunfobet_status"] = "SIN_CUOTAS_SOFASCORE"
-        diagnostic["triunfobet_detail"] = "No se detectaron cuotas 1X2 en SofaScore Odds."
+    raw, meta = apply_sofascore_extraction(raw, sdata)
+    diagnostic["sofascore_ai_found"] = bool(meta["ai_found"])
+    diagnostic["sofascore_status"] = "OK_PRO_IA" if meta["ai_found"] else "SIN_IA_SOFASCORE"
+    diagnostic["triunfobet_status"] = meta["odds_status"]
+    diagnostic["triunfobet_detail"] = meta["odds_detail"]
+    if meta["odds_status"] == "OVERROUND_INVALIDO":
+        override_audit_status = "REAUDITAR"
+        override_calidad = "REAUDITAR"
+        override_match_detail = f"[OVERROUND_INVALIDO] {meta['odds_detail']}"
+    elif meta["odds_status"] == "SIN_CUOTAS_SOFASCORE":
         override_audit_status = "REAUDITAR"
         override_calidad = "REAUDITAR"
         override_match_detail = "[SIN_CUOTAS_SOFASCORE] No se obtuvieron cuotas 1X2 de referencia en SofaScore Odds."
@@ -1319,7 +1430,7 @@ async def audit_match_sofascore_triunfobet_cdp(
     if not diagnostic["sofascore_ai_found"] and override_audit_status != "REAUDITAR":
         override_audit_status = "REAUDITAR"
         override_calidad = "REAUDITAR"
-        override_match_detail = "[SIN_IA_SOFASCORE] No se renderizó AI match forecast / Full-time win probability en SofaScore tras 20s."
+        override_match_detail = "[SIN_IA_SOFASCORE] No se renderizó AI match forecast / Full-time win probability en SofaScore."
 
     short_months = ["ene", "feb", "mar", "abr", "may", "jun", "jul", "ago", "sep", "oct", "nov", "dic"]
     now = dt.datetime.now()

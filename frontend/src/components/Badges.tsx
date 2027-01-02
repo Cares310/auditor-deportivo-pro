@@ -47,6 +47,10 @@ export const SettlementBadge: React.FC<{ value: string }> = ({ value }) => {
       ? 'bg-rose-500/20 text-rose-300 border-rose-500/40'
       : v === 'NULO'
       ? 'bg-slate-600/30 text-slate-300 border-slate-500/40'
+      : v === 'LISTO_PARA_SELLAR'
+      ? 'bg-emerald-500/15 text-emerald-300 border-emerald-500/40'
+      : v === 'SIN_CAMBIOS'
+      ? 'bg-[#27A995]/15 text-[#5EEAD4] border-[#2DD4BF]/40'
       : 'bg-slate-800/70 text-slate-400 border-slate-700/50';
   return (
     <span className={`inline-flex items-center px-2 py-0.5 rounded-md border text-[10px] font-semibold tracking-wider uppercase whitespace-nowrap ${cls}`}>

@@ -19,6 +19,7 @@ import { MarginPill, MatchStateBadge, QualityBadge, SettlementBadge } from './Ba
 import { DiffHistoryPanel } from './DiffHistoryPanel';
 import { PlayerAvatar, TeamLogo } from './MediaBadges';
 import { PoissonHeatmap } from './PoissonHeatmap';
+import { sanitizeDisplayText } from '../utils/sanitize';
 
 interface MatchDetailViewProps {
   match: MatchDetail;
@@ -199,7 +200,18 @@ export const MatchDetailView: React.FC<MatchDetailViewProps> = ({
             </span>
             <span className="text-xs text-slate-400">{b1.liga} · {match.kickoff_hhmm}</span>
             <MatchStateBadge value={match.estado_partido} />
-            <SettlementBadge value={match.estado_liquidacion} />
+            <SettlementBadge
+              value={
+                match.estado_liquidacion === 'VERDE' ||
+                match.estado_liquidacion === 'ROJO' ||
+                match.estado_liquidacion === 'NULO'
+                  ? match.estado_liquidacion
+                  : match.estado_auditoria === 'LISTO_PARA_SELLAR' ||
+                    match.estado_auditoria === 'SIN_CAMBIOS'
+                  ? match.estado_auditoria
+                  : match.estado_liquidacion
+              }
+            />
           </div>
           <div className="flex items-center gap-2">
             <QualityBadge value={match.semaforo_calidad} />
@@ -252,7 +264,7 @@ export const MatchDetailView: React.FC<MatchDetailViewProps> = ({
         {ia.resumen_ia && (
           <p className="mt-4 pt-3 border-t border-[#243240] text-xs text-slate-300 leading-relaxed">
             <span className="text-[#27A995] font-semibold mr-1.5">Previsión IA:</span>
-            {ia.resumen_ia}
+            {sanitizeDisplayText(ia.resumen_ia)}
           </p>
         )}
       </section>
@@ -283,21 +295,21 @@ export const MatchDetailView: React.FC<MatchDetailViewProps> = ({
               {b6.justificacion_logica && (
                 <div className="p-2.5 rounded-lg bg-[#27A995]/10 border border-[#2DD4BF]/30">
                   <div className="text-[10px] text-[#5EEAD4] font-bold uppercase">Resumen Ejecutivo</div>
-                  <div className="text-slate-200 mt-0.5 leading-relaxed">{b6.justificacion_logica}</div>
+                  <div className="text-slate-200 mt-0.5 leading-relaxed">{sanitizeDisplayText(b6.justificacion_logica)}</div>
                 </div>
               )}
               <div className="p-2.5 rounded-lg bg-[#0F171E] border border-[#243240]">
                 <div className="text-[10px] text-emerald-400 font-bold uppercase">La buena (sin concesión)</div>
-                <div className="text-slate-100 font-semibold mt-0.5 leading-relaxed">{b6.la_buena}</div>
+                <div className="text-slate-100 font-semibold mt-0.5 leading-relaxed">{sanitizeDisplayText(b6.la_buena)}</div>
               </div>
               <div className="p-2.5 rounded-lg bg-[#0F171E] border border-[#243240]">
                 <div className="text-[10px] text-amber-400 font-bold uppercase">La menos mala (concesión / escalera)</div>
-                <div className="text-slate-200 mt-0.5 leading-relaxed">{b6.la_menos_mala}</div>
+                <div className="text-slate-200 mt-0.5 leading-relaxed">{sanitizeDisplayText(b6.la_menos_mala)}</div>
               </div>
               {b6.dinero_real && (
                 <div className="p-2.5 rounded-lg bg-[#0F171E] border border-[#243240]">
                   <div className="text-[10px] text-[#5EEAD4] font-bold uppercase">Dinero real</div>
-                  <div className="text-slate-200 mt-0.5 leading-relaxed">{b6.dinero_real}</div>
+                  <div className="text-slate-200 mt-0.5 leading-relaxed">{sanitizeDisplayText(b6.dinero_real)}</div>
                 </div>
               )}
             </div>
@@ -336,7 +348,7 @@ export const MatchDetailView: React.FC<MatchDetailViewProps> = ({
             </div>
             <div className="text-sm font-bold text-white mb-1">{b7.pick_b7 || b7.decision}</div>
             {b7.motivo_tecnico && (
-              <p className="text-[11px] text-slate-300 leading-relaxed mb-2">{b7.motivo_tecnico}</p>
+              <p className="text-[11px] text-slate-300 leading-relaxed mb-2">{sanitizeDisplayText(b7.motivo_tecnico)}</p>
             )}
             <div className="text-[11px] text-slate-400 space-y-1">
               <div>• Cuota unitaria: <strong className="text-slate-200">{b7.piso_cuota.toFixed(2)} – {(b7.techo_cuota_unitaria ?? 1.60).toFixed(2)}</strong></div>
@@ -371,7 +383,7 @@ export const MatchDetailView: React.FC<MatchDetailViewProps> = ({
             <div className={`text-sm font-bold mb-2 ${b8.pick_b8 === 'SIN VALOR OPERATIVO' ? 'text-rose-300' : 'text-white'}`}>
               {b8.pick_b8 || b8.decision}
             </div>
-            <p className="text-[11px] text-slate-300 leading-relaxed">{b8.motivo}</p>
+            <p className="text-[11px] text-slate-300 leading-relaxed">{sanitizeDisplayText(b8.motivo)}</p>
             {b8.alternativa_secundaria && (
               <div className="mt-2 text-[11px] text-[#5EEAD4]">
                 Alt. secundaria: <strong>{b8.alternativa_secundaria}</strong>
@@ -446,13 +458,22 @@ export const MatchDetailView: React.FC<MatchDetailViewProps> = ({
                 ) : (
                   <CheckCircle2 className="w-3.5 h-3.5 text-emerald-400 shrink-0 mt-0.5" />
                 )}
-                <span>{a}</span>
+                <span>{sanitizeDisplayText(a)}</span>
               </li>
             ))}
           </ul>
           <div className="pt-1 border-t border-[#243240] flex justify-between text-[11px] text-slate-400">
-            <span>Tarjetas IA: <strong className="text-slate-200">{b3.estimados_ia.tarjetas_amarillas ?? '—'}</strong></span>
-            <span>Córners IA: <strong className="text-slate-200">{b3.estimados_ia.corners_totales ?? '—'}</strong></span>
+            <span>Tarjetas IA: <strong className="text-slate-200">{b3.estimados_ia.tarjetas_amarillas ?? 'N/D'}</strong></span>
+            <span>
+              Córners IA:{' '}
+              <strong className="text-slate-200">
+                {b3.estimados_ia.corners_totales != null
+                  ? Number.isInteger(b3.estimados_ia.corners_totales)
+                    ? b3.estimados_ia.corners_totales
+                    : b3.estimados_ia.corners_totales.toFixed(1)
+                  : 'N/D'}
+              </strong>
+            </span>
           </div>
         </div>
 
@@ -681,32 +702,46 @@ export const MatchDetailView: React.FC<MatchDetailViewProps> = ({
             </div>
           </div>
 
-          {/* Árbitro (estilo Sofascore) */}
-          <div className="rounded-xl bg-[#0F171E] border border-[#243240] p-3.5">
-            <div className="flex items-center justify-between mb-2">
-              <span className="text-[10px] font-bold uppercase tracking-wider text-slate-400">
-                Árbitro
-              </span>
-              <span className="text-xs font-bold text-[#5EEAD4]">{b2.arbitro.nombre}</span>
-            </div>
-            <div className="grid grid-cols-3 gap-2 text-center my-2 tabular-nums">
-              <div className="p-2 rounded-lg bg-[#16202A] border border-[#243240]">
-                <div className="text-base font-black text-amber-300">{b2.arbitro.amarillas_promedio.toFixed(1)}</div>
-                <div className="text-[9px] text-slate-400 uppercase">Amarillas</div>
+          {/* Árbitro (solo temporada actual o N/D) */}
+          {(() => {
+            const arbName = (b2.arbitro.nombre || '').trim();
+            const isRefNd = !arbName || arbName.toUpperCase() === 'N/D' || arbName.toUpperCase() === 'POR CONFIRMAR';
+            return (
+              <div className="rounded-xl bg-[#0F171E] border border-[#243240] p-3.5">
+                <div className="flex items-center justify-between mb-2">
+                  <span className="text-[10px] font-bold uppercase tracking-wider text-slate-400">
+                    Árbitro
+                  </span>
+                  <span className="text-xs font-bold text-[#5EEAD4]">{isRefNd ? 'N/D' : arbName}</span>
+                </div>
+                <div className="grid grid-cols-3 gap-2 text-center my-2 tabular-nums">
+                  <div className="p-2 rounded-lg bg-[#16202A] border border-[#243240]">
+                    <div className="text-base font-black text-amber-300">
+                      {isRefNd || !b2.arbitro.partidos_temporada ? 'N/D' : b2.arbitro.amarillas_promedio.toFixed(1)}
+                    </div>
+                    <div className="text-[9px] text-slate-400 uppercase">Amarillas</div>
+                  </div>
+                  <div className="p-2 rounded-lg bg-[#16202A] border border-[#243240]">
+                    <div className="text-base font-black text-rose-400">
+                      {isRefNd || !b2.arbitro.partidos_temporada ? 'N/D' : b2.arbitro.rojas_promedio.toFixed(1)}
+                    </div>
+                    <div className="text-[9px] text-slate-400 uppercase">Rojas</div>
+                  </div>
+                  <div className="p-2 rounded-lg bg-[#16202A] border border-[#243240]">
+                    <div className="text-base font-black text-slate-100">
+                      {isRefNd || !b2.arbitro.partidos_temporada ? 'N/D' : b2.arbitro.penales_promedio.toFixed(1)}
+                    </div>
+                    <div className="text-[9px] text-slate-400 uppercase">Penales</div>
+                  </div>
+                </div>
+                <div className="text-[10px] text-slate-400 text-center">
+                  {isRefNd || !b2.arbitro.partidos_temporada
+                    ? 'Muestra de temporada actual: N/D'
+                    : `${b2.arbitro.partidos_temporada} partidos en la temporada actual`}
+                </div>
               </div>
-              <div className="p-2 rounded-lg bg-[#16202A] border border-[#243240]">
-                <div className="text-base font-black text-rose-400">{b2.arbitro.rojas_promedio.toFixed(1)}</div>
-                <div className="text-[9px] text-slate-400 uppercase">Rojas</div>
-              </div>
-              <div className="p-2 rounded-lg bg-[#16202A] border border-[#243240]">
-                <div className="text-base font-black text-slate-100">{b2.arbitro.penales_promedio.toFixed(1)}</div>
-                <div className="text-[9px] text-slate-400 uppercase">Penales</div>
-              </div>
-            </div>
-            <div className="text-[10px] text-slate-400 text-center">
-              {b2.arbitro.partidos_temporada} partidos analizados esta temporada
-            </div>
-          </div>
+            );
+          })()}
         </div>
 
         {/* Jugadores Clave (con fotos reales) */}

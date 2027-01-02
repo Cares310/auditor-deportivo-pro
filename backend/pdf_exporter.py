@@ -26,8 +26,18 @@ def _pdf_safe_text(text: str) -> str:
         .replace("’", "'")
         .replace("…", "...")
     )
-    # Quitar posibles restos de fórmulas matemáticas crudas (Sección 7)
+    # Limpieza total de secuencias LaTeX crudas ($$...$$, $...$, \Delta, \_, \times, barras y $ no monetarios)
+    s = re.sub(r"\$\$([^$]*)\$\$", r"\1", s)
+    s = re.sub(r"\\times", "x", s)
+    s = re.sub(r"\\Delta\s*P\\_", "Diferencial P", s)
+    s = re.sub(r"\\Delta\s*", "Diferencial ", s)
+    s = re.sub(r"\\_", "_", s)
+    # Despojar delimitadores $...$ de expresiones matemáticas preservando montos monetarios como $3.50
+    s = re.sub(r"\$([^$]+)\$", r"\1", s)
+    s = re.sub(r"(?<!\s)\$(?!\d)", "", s)
+    s = re.sub(r"\\+", "", s)
     s = re.sub(r"[λΔρ]", "", s)
+    s = re.sub(r"\s{2,}", " ", s).strip()
     s = s.encode("latin-1", "replace").decode("latin-1")
     return s.replace("\\", "\\\\").replace("(", "\\(").replace(")", "\\)")
 
@@ -67,7 +77,10 @@ def generate_match_audit_pdf(detail: Dict[str, Any]) -> bytes:
     lines: List[tuple[str, int, str]] = []  # (font, size, text)
     lines.append(("F2", 15, PDF_BRAND_HEADER))
     lines.append(("F2", 12, f"{partido}"))
-    lines.append(("F1", 9, f"{liga} | Fecha: {fecha} {hora} | Estado: {detail.get('estado_auditoria', 'LISTO')}"))
+    raw_estado = str(detail.get("estado_auditoria") or "LISTO").strip().upper()
+    if raw_estado == "PENDIENTE_CIERRE":
+        raw_estado = "LISTO_PARA_SELLAR"
+    lines.append(("F1", 9, f"{liga} | Fecha: {fecha} {hora} | Estado: {raw_estado}"))
     lines.append(("F2", 10, f"Etiqueta de auditoria: {etiqueta}"))
     if b6.get("lineup_verdict_badge"):
         lines.append(("F2", 9, f"Estado de alineaciones: {b6['lineup_verdict_badge']}"))
@@ -114,8 +127,17 @@ def generate_match_audit_pdf(detail: Dict[str, Any]) -> bytes:
 
     lines.append(("F1", 9, ""))
     arb = b2.get("arbitro") or {}
-    if arb.get("nombre"):
-        lines.append(("F1", 8, f"Arbitro: {arb['nombre']} | Amarillas: {arb.get('amarillas_promedio', 0)} | Penales: {arb.get('penales_promedio', 0)}"))
+    arb_name = str(arb.get("nombre") or "").strip()
+    if not arb_name or arb_name.upper() in ("N/D", "POR CONFIRMAR"):
+        arb_line = "Arbitro: N/D"
+    elif arb.get("partidos_temporada"):
+        arb_line = f"Arbitro: {arb_name} ({arb['partidos_temporada']} partidos) | Amarillas: {arb.get('amarillas_promedio', 0)} | Penales: {arb.get('penales_promedio', 0)}"
+    else:
+        arb_line = f"Arbitro: {arb_name} | Amarillas: N/D | Penales: N/D"
+    b3_est = (r8.get("bloque_3_coherencia") or {}).get("estimados_ia") or {}
+    c_raw = b3_est.get("corners_totales")
+    corners_ia_txt = (str(int(c_raw)) if float(c_raw).is_integer() else str(c_raw)) if c_raw is not None else "N/D"
+    lines.append(("F1", 8, f"{arb_line} | Corners IA: {corners_ia_txt}"))
     lines.append(("F1", 8, f"Rachas: Local {((b2.get('racha_local') or {}).get('ultimos_10') or '0V-0E-0D')} | Visita {((b2.get('racha_visita') or {}).get('ultimos_10') or '0V-0E-0D')}"))
     lines.append(("F1", 8, PDF_LEGAL_NOTICE))
 

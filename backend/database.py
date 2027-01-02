@@ -379,8 +379,8 @@ def save_audit_pass(
     conn = get_conn()
     try:
         existing = conn.execute("SELECT * FROM matches WHERE id = ?", (mid,)).fetchone()
-        # Regla PDF §3.2 + v2.2.0: al importar cartelera, NO sobreescribir partidos ya LISTO o LISTO_PARA_SELLAR
-        if existing and override_audit_status == "PENDIENTE" and existing["estado_auditoria"] in ("LISTO", "LISTO_PARA_SELLAR"):
+        # Regla PDF §3.2 + v2.2.0: al importar cartelera, NO sobreescribir partidos ya LISTO, LISTO_PARA_SELLAR o SIN_CAMBIOS
+        if existing and override_audit_status == "PENDIENTE" and existing["estado_auditoria"] in ("LISTO", "LISTO_PARA_SELLAR", "SIN_CAMBIOS"):
             conn.execute(
                 """
                 UPDATE matches SET
@@ -454,8 +454,10 @@ def save_audit_pass(
         if override_audit_status:
             estado_auditoria = override_audit_status
         elif pass_number >= 3 and diff.get("no_changes") and calidad in ("CALIDAD A", "CALIDAD B", "SIN PICK"):
-            estado_auditoria = "LISTO_PARA_SELLAR"
-            diff["estado_seguimiento"] = "LISTO_PARA_SELLAR"
+            existing_pick = str(existing["pick_usuario"] or "").strip() if existing else ""
+            has_sealed_pick = bool(existing_pick and existing_pick != "No Sellado / Observación")
+            estado_auditoria = "SIN_CAMBIOS" if has_sealed_pick else "LISTO_PARA_SELLAR"
+            diff["estado_seguimiento"] = estado_auditoria
         else:
             estado_auditoria = (
                 "REVISAR"
